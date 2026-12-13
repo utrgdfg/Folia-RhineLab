@@ -1,80 +1,55 @@
-# Folium 模组市场发布与投稿指南（v0.3.0）
+# Awesome-Folia 模组市场登记与发布指南（v0.3.1）
 
-本文件用于指导将 `Folia-RhineLab` 0.3.0 推送到公开代码仓库并提交/更新至 Folium 官方模组市场（`folium-compound`）。
+根据 Folium 模组市场维护者在 `#344` 的说明：由于本项目为《明日方舟》「莱茵生命」同人视觉主题模组，品牌授权不适合由 Folium 官方签名担保，因此不收入签名仓库，而是通过 **Awesome-Folia** 正规通道进入 Folia 模组市场，并在每个 GitHub Release 附上 `folia-rhinelab-<版本>.zip` 以支持**应用内一键安装**。
 
 ---
 
-## 第一步：提交公开仓库并打 Tag
+## 第一步：构建并发布 GitHub Release
 
-1. 在本机 PowerShell 中进入项目根目录，提交全部变更、打 `v0.3.0` Tag 并推送（保留历史 `v0.2.5` Tag 不动）：
+1. 在本机运行测试与构建，生成符合 Awesome-Folia 应用内安装命名规范的安装包 `dist/folia-rhinelab-<版本>.zip`（全小写，与 `mod.json` 的 `id` 和 `version` 严格一致）：
 
 ```powershell
-# 进入本仓库根目录后执行：
-git add -A
-git commit -m "release: Folia-RhineLab v0.3.0"
-git tag v0.3.0
-git push origin main --tags
+npm test
+npm run build
 ```
 
-> 说明：
-> - `.gitignore` 已自动排除 `node_modules/` 和 `dist/` 历史压缩包，不会上传多余大文件；
-> - 仓库根目录下保留完整源码供维护者审查复现；`mod/` 子目录包含与 `Folia-RhineLab-0.3.0.zip` 完全一致的 10 个运行文件（约 10.11 MiB），供市场 CI 直接抓取和签名。
-> - 如需给用户提供离线下载，可在仓库 Releases 页面基于 `v0.3.0` 上传 `dist/Folia-RhineLab-0.3.0.zip`。
+2. 提交源码、同步 `mod/`、打 `v0.3.1` Tag 并推送，然后在 GitHub Releases 创建正式 Release（**不能勾选 Pre-release 预发布**），上传 `dist/folia-rhinelab-0.3.1.zip`（可同时附带宣传视频等其他附件）。
+3. 以后每次更新只要发新的正式 Release 并附上 `folia-rhinelab-<新版本>.zip`，Awesome-Folia 会定时自动同步，**不用再重新开 Issue**。
 
 ---
 
-## 第二步：在 Folium 模组市场提交或更新 Issue
+## 第二步：在 Awesome-Folia 提交登记表单
 
-- 如原提交 Issue（例如 `#344`）仍在审查中：按官方规则，**同一个模组只开一个提交 Issue**，直接编辑原 Issue 将版本改为 `v0.3.0` 并补充最新说明/截图即可，CI 会自动重新拉取新提交检查。
-- 如原版本已上架需要发布更新：打开官方「模组更新」表单提交新版本 `v0.3.0`。
-
-打开官方投稿表单：
-https://github.com/chthollyphile/folium-compound/issues/new?template=mod-submission.yml
+打开官方登记表单：
+https://github.com/chthollyphile/folium-compound/issues/new?template=awesome-entry.yml
 
 按下表直接复制填写：
 
 | 表单字段 | 建议填写内容 |
 | :--- | :--- |
-| **模组 ID** | `folia-rhinelab` |
-| **源码仓库** | `https://github.com/utrgdfg/Folia-RhineLab` |
-| **版本（Tag / Commit）** | `v0.3.0` |
-| **模组目录** | `mod` |
-| **发布渠道** | `正式发布 / Release`（若维护者认为读取只读内部接口需先归入先行测试，可顺从降级为 `先行测试 / Beta`） |
-| **分类** | `界面与交互 / Interface (interface)` |
-| **许可证** | `Apache-2.0`（含 MIT 第三方组件，完整许可证均已放在 `mod/licenses/` 与 `mod/THIRD_PARTY_NOTICES.md`；可选「原作风格」官方标志不纳入 Apache-2.0 授权范围，详见第三方声明） |
-| **运行截图** | 将一张 Folia 0.8.2 运行本模组的实机截图直接拖进网页框上传（外部链接 CI 不认） |
+| **标题** | `[Awesome-Folia] 莱茵生命 · Folia-RhineLab` |
+| **登记 id / Entry id** | `folia-rhinelab` |
+| **名称 / Name** | `莱茵生命 · Folia-RhineLab` |
+| **类型 / Kind** | `其他 / Other (other)` |
+| **链接 / Link** | `https://github.com/utrgdfg/Folia-RhineLab` |
+| **作者 / Authors** | `utrgdfg`（或留空默认填提交者账号） |
+| **分类 / Category** | `界面与交互 / Interface (interface)` |
+| **许可证 / License** | `Apache-2.0` |
+| **应用内安装 / In-app install** | `提供：每个 Release 附 <登记 id>-<版本>.zip / Yes (release)` |
 
-### 「模组说明」可直接复制以下文案
-
-```markdown
-在 Folia 首页提供可旋转、可拆解的三维磨砂玻璃音乐档案视图，浏览并点播当前播放队列。独立非官方同人项目，与 Folia 及《明日方舟》/鹰角网络无官方关联。
-
-主要功能：
-- 三维磨砂玻璃档案阵列：卡片左上嵌件显示封面、顶边展示编号与歌名（可选开启当前播放曲目同步歌词）、选中卡常驻左侧歌曲信息标签与右侧方形大图；512 格合图覆盖大歌单快滑零白板零串图；支持 25fps 开场动画、海浪入场、从全屏歌词返回自动定位当前播放曲目并重播入场动画、静置微起伏、长按拖拽惯性滑行与音律互动。
-- 双界面风格与边缘质感：支持「PV 原版（默认，纯净双语展签与底部安全分翼适配 Folia 原生胶囊）」与「音乐卡片」自由切换；支持 8× 硬件 MSAA + 4096 柔影与「高清锐利（默认）/ 柔和抗锯齿」边缘质感双选。
-- 抽取档案与 360° 拆解：抽取档案同步文档涂黑解密动画、查看卡片内部精密齿轮机芯、单曲专属色卡与音效记忆；双击或点播放可触发原地 6 层拆解平滑过渡到全屏歌词舞台。
-- 播放控制与检索：连续切档文字滚轮、底栏同步歌词与全文跳转、10 段声学均衡器调音台、当前队列检索，以及通过 `folium.omni` 使用用户在 Folia 已登录的平台音源进行全网搜歌并点播/入队。
-- 终端标志个性化：提供「默认（原创示波标志）」「极简风格（原创几何标志）」「原作风格（非默认可选同人预设，源自《明日方舟》官方莱茵生命视觉设计、矢量轮廓重建引自 RhineLabUI，独立存放于 `src/scene/brand-official-fan.ts` 便于审核不通过或权利方提出要求时一键移除，版权归鹰角网络等相关权利人所有、不纳入 Apache-2.0 授权）」「自定义（本地导入经安全清洗的 SVG/PNG，禁止内嵌脚本、外部样式指令与外部资源加载，仅存本地）」四种模式，统一应用于开场动画、终端界面与 3D 卡片标签。
-- 构建复现：仓库根目录含全部源码、GLB 原始模型与 47 项单元测试（`npm ci && npm test && npm run build` 即可复现 `mod/` 产物）。
-```
-
-### 「权限与接口说明」可直接复制以下文案
+### 「简介 / Description」可直接复制以下文案（600 字以内）
 
 ```markdown
-- `playback.control`：用于点播播放队列曲目、切歌、播放/暂停、拖动进度条、调节音量/静音、切换循环模式、洗牌队列、收藏当前歌曲，以及全网搜歌后点播或加入队列。
-- `filesystem.data`：仅通过 `folium.storage` 在本地保存外观/画质/动效/标志预设、用户主动导入的本地自定义 SVG/PNG 标志以及单曲色卡与音效预设记忆，不读写模组存储以外的本地文件，不上传任何用户数据。
-- `equalizer.control`：用于在内置声学调音台切换均衡预设、调节 10 段频率增益，以及切歌时自动应用用户为该曲保存的专属音效预设。
-- 平台音源访问（`folium.omni`）：在「检索 → 全网发现」标签页中，以用户在 Folia 已登录的平台账号发起只读搜歌请求，仅按用户输入触发并带有 `AbortSignal` 取消控制。
-- 宿主只读兼容说明：
-  1. `folium.internals?.stores?.playback`：仅只读读取队列中歌曲的封面地址（Folium 1 队列 DTO 未携带封面字段），不修改任何宿主 store 状态。
-  2. `localSignals()`：仅在桌面版 Folia 0.8.2 本地协议下尝试只读加载宿主内置频谱与歌词时钟模块用于音律起伏，不可用时自动安全降级，不访问外部网络。
-- 不含任何远程代码加载、遥测或数据上报，所有音频与封面均来自宿主运行时。
+在 Folia 首页提供可旋转、可拆解的三维磨砂玻璃音乐档案视图，浏览并点播当前播放队列。独立非官方同人模组，灵感源自《明日方舟》特别映像「莱茵生命：访问」，与 Folia 及《明日方舟》/鹰角网络无官方关联。
+
+主要特性：
+- 三维磨砂玻璃档案阵列：512 格封面合图覆盖大歌单快滑，支持 25fps 开场动画、海浪入场、从全屏歌词返回重播入场动画并定位当前播放曲目、惯性拖拽翻阅。
+- 抽取档案与 360° 拆解：抽取档案同步文档涂黑解密动画、内部双环精密齿轮机芯、单曲专属色卡与 10 段均衡器音效记忆；支持 360° 六层结构一键拆解与重组，双击点播触发拆解过渡进入全屏歌词舞台。
+- 个性化设置：支持 PV 原版（默认，适配 Folia 原生底部胶囊）与音乐卡片双布局、亮暗主题、高清锐利/柔和抗锯齿双选，以及默认/极简/原作风格（非默认可选同人预设，不纳入 Apache-2.0 授权）/本地自定义安全 SVG 或 PNG 四种终端标志。
+- 完整播放与检索：同步歌词、10 段声学调音台、当前队列检索与经由 folium.omni 的全网发现。
+
+需要 Folia 桌面版 >= 0.8.2，基于公开 Folium 2 接口构建，不依赖宿主私有实现。
 ```
 
----
-
-## 第三步：提交后的跟进
-
-1. 提交 Issue 后，等待 `folium-compound` 的 CI 机器人自动回复格式检查结果。
-2. 如 CI 通过，会提示「格式检查通过，请等待维护者审查」。**请勿在审查通过前改动或重打 `v0.3.0` Tag**（官方签名绑定的是具体 Commit）。
-3. 审查通过后，维护者评论 `/sign <commit>`，CI 自动签名上架，几分钟后就能在 Folia 模组市场搜到「莱茵生命 · Folia-RhineLab」。
+### 勾选「确认 / Confirmations」全部项目后提交即可
+提交后等待机器人自动格式检查并核验最新 Release 里的 `folia-rhinelab-0.3.1.zip`，维护者确认评论 `/list <校验码>` 后就会收录进 Folia 模组市场（原 `#344` 可在登记完成后或按需关闭）。

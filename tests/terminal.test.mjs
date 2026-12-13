@@ -1031,4 +1031,39 @@ test('显示面板含「档案面样式」封面填充选项并接入场景切�
   assert.match(termSrc,/scene\?\.setFaceStyle\(prefs\.faceStyle\)/,'点击选项应调用场景 setFaceStyle')
   assert.match(sceneSrc,/setFaceStyle\(style: FaceStyle\)/,'ArchiveScene 应暴露 setFaceStyle')
   assert.match(sceneSrc,/paintFaceFill/,'英雄卡应有整面封面绘制')
+  test('Folium 2 合规回归：零宿主私有接口、mod.json 元数据完整且播放律动纯公开',async()=>{
+  const manifest=JSON.parse(readFileSync(new URL('../mod.json',import.meta.url),'utf8'))
+  assert.equal(manifest.folium,2,'mod.json 应声明 Folium 2')
+  assert.match(manifest.repository,/^https:\/\/github\.com\//,'mod.json 应包含公开 repository 链接')
+  assert.match(manifest.bugs,/^https:\/\/github\.com\//,'mod.json 应包含公开 bugs 链接')
+
+  for(const rel of ['../src/client.mjs','../src/queue.mjs','../src/terminal.mjs','../src/personalize.mjs','../src/spectrum.mjs']){
+    const code=readFileSync(new URL(rel,import.meta.url),'utf8')
+    assert.doesNotMatch(code,/\binternals\b/i,`${rel} 不得引用宿主私有 internals`)
+    assert.doesNotMatch(code,/motionSignals|localSignals/,`${rel} 不得加载宿主私有打包产物`)
+  }
+
+  const {fillPlaybackPulse}=await import('../src/spectrum.mjs')
+  const samples=new Float32Array(128)
+  fillPlaybackPulse(1.25,samples)
+  let max=0
+  for(const v of samples){
+    assert.ok(Number.isFinite(v) && v>=0 && v<=1,'合成播放律动值应在 0..1 内')
+    if(v>max) max=v
+  }
+  assert.ok(max>0.1,'播放态应产生温和有效的律动能量')
 })
+
+test('3D 画布防偶发空白回归：0x0 缓冲防护、webglcontextlost 恢复与切回前台强制重绘',()=>{
+  const sceneSrc=readFileSync(new URL('../src/scene/scene.ts',import.meta.url),'utf8')
+  const termSrc=readFileSync(new URL('../src/terminal.mjs',import.meta.url),'utf8')
+  assert.match(sceneSrc,/const initW = Math\.max\(1, container\.clientWidth\)/,'ArchiveScene 构造阶段应防止 0 宽创建残废 FBO')
+  assert.match(sceneSrc,/const initH = Math\.max\(1, container\.clientHeight\)/,'ArchiveScene 构造阶段应防止 0 高创建残废 FBO')
+  assert.match(sceneSrc,/"webglcontextlost"[\s\S]*?event\.preventDefault\(\)/,'必须监听 webglcontextlost 并调用 preventDefault 允许上下文恢复')
+  assert.match(sceneSrc,/"webglcontextrestored"[\s\S]*?this\.spines\?\.flushTexture\(this\.renderer, true\)/,'上下文恢复时应重刷贴图与状态避免白板')
+  assert.match(sceneSrc,/get isContextLost\(\)/,'ArchiveScene 应暴露 isContextLost 供宿主循环监测')
+  assert.match(sceneSrc,/invalidate\(\)/,'ArchiveScene 应暴露 invalidate 强制重绘')
+  assert.match(termSrc,/next\.onContextLost=\(\)=>scheduleRecover\(700\)/,'terminal 应在上下文丢失时触发超时自愈重建')
+  assert.match(termSrc,/listen\(window,'focus'/, '窗口重新聚焦时应触发 wakeScene 强制重绘防清空透明')
+  assert.match(termSrc,/scene\?\.invalidate\(\)/,'切回前台与窗口缩放时应强制失效 RenderState 重绘')
+

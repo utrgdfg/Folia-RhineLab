@@ -568,6 +568,22 @@ export class ArchiveScene {
   onHover?: (index: number | null) => void;
   onNavigate?: (axis: "row" | "lane", direction: number) => void;
   onPlay?: (index: number, cell: ArchiveCell) => void;
+  onContextLost?: () => void;
+  onContextRestored?: () => void;
+  private contextLost = false;
+  get isContextLost() {
+    if (this.disposed) return false;
+    if (this.contextLost) return true;
+    try {
+      return Boolean(this.renderer.getContext()?.isContextLost?.());
+    } catch {
+      return true;
+    }
+  }
+  invalidate() {
+    this.renderState.invalidate();
+    this.shadowState.invalidate();
+  }
   constructor(
     private container: HTMLElement,
     private readonly selectionPulse = baselineSelectionWave,
@@ -575,6 +591,8 @@ export class ArchiveScene {
     private readonly lightingLook: LightingLook = "baseline",
     readonly catalog = new ArchiveCatalog(),
   ) {
+    const initW = Math.max(1, container.clientWidth);
+    const initH = Math.max(1, container.clientHeight);
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: false,
@@ -584,7 +602,7 @@ export class ArchiveScene {
       Math.min(devicePixelRatio, 1.5) *
         Math.min(innerWidth / 1920, innerHeight / 1080),
     );
-    this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.renderer.setSize(initW, initH);
     this.renderer.info.autoReset = false;
     this.renderer.shadowMap.enabled = true;
     // All composer passes see the same geometry within one application frame.
@@ -600,10 +618,32 @@ export class ArchiveScene {
     );
     container.appendChild(this.renderer.domElement);
     this.renderer.domElement.addEventListener(
-      "webglcontextrestored",
-      () => {
+      "webglcontextlost",
+      (event) => {
+        event.preventDefault();
+        if (this.disposed) return;
+        this.contextLost = true;
         this.renderState.invalidate();
         this.shadowState.invalidate();
+        this.onContextLost?.();
+      },
+      { signal: this.inputEvents.signal },
+    );
+    this.renderer.domElement.addEventListener(
+      "webglcontextrestored",
+      () => {
+        if (this.disposed) return;
+        this.contextLost = false;
+        if (this.labelTexture) this.labelTexture.needsUpdate = true;
+        if (this.mediaCoverTexture) this.mediaCoverTexture.needsUpdate = true;
+        if (this.mediaTopSpineTexture) this.mediaTopSpineTexture.needsUpdate = true;
+        this.spines?.setDark(this.darkMode);
+        this.spines?.flushTexture(this.renderer, true);
+        this.light.shadow.needsUpdate = true;
+        this.resize();
+        this.renderState.invalidate();
+        this.shadowState.invalidate();
+        this.onContextRestored?.();
       },
       { signal: this.inputEvents.signal },
     );
@@ -641,15 +681,15 @@ export class ArchiveScene {
     this.camera.lookAt(this.cameraAim);
     this.composer = createAntialiasedComposer(
       this.renderer,
-      container.clientWidth,
-      container.clientHeight,
+      initW,
+      initH,
     );
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.ao = new SharedDepthAO(
       this.scene,
       this.camera,
-      container.clientWidth,
-      container.clientHeight,
+      initW,
+      initH,
     );
     this.ao.kernelRadius = lightingLook === "refined" ? 0.44 : 0.38;
     this.ao.minDistance = 0.001;
@@ -2354,7 +2394,7 @@ export class ArchiveScene {
     const dt = Math.min(elapsed, 0.05);
     this.last = time;
     this.clock = time;
-    if (!this.loaded) return;
+    if (!this.loaded || this.contextLost) return;
     this.updateMediaDossier();
     const step = !this.motion.surfaceTransitions
       ? 1

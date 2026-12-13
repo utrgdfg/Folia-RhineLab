@@ -1,3 +1,35 @@
+# Folia-RhineLab 0.3.2 3D 画布防空白与 WebGL 上下文自愈验证
+
+2026-12-13 修复切页、休眠唤醒或上下文回收时偶发「HUD 正常但 3D 卡片阵列整片空白」问题。
+
+- **根因修复**：
+  - `src/scene/scene.ts` 构造阶段强制 `initW/initH >= 1`，防止挂载瞬间容器 `0×0` 创建残废 WebGL2 后处理缓冲；
+  - 补齐 `webglcontextlost`（调用 `event.preventDefault()`）与 `webglcontextrestored`（重刷所有 CanvasTexture、图集贴图与状态失效重绘），新增 `invalidate()` 与 `isContextLost`；
+  - `src/terminal.mjs` 在 `visibilitychange`、`window.focus` 与 `resize()` 时强制 `scene.invalidate()` 消除切回前台跳过重绘的白板，并加入上下文丢失 700ms 超时无感自动重建（保留当前选曲、不重播开场、最多 3 次防死循环）。
+- **验证与构建**：
+  - Node 单元测试 **49 / 49 全部通过**；
+  - 无窗口 Chrome 实测通过：`0×0` 挂载延迟展开为 `1280×720` 自动完整渲染（0 报错），主动触发 `webglcontextlost` 后 100% 拦住并在 1 秒内自动重建健康新画布（0 报错）；
+  - 安装包 `dist/folia-rhinelab-0.3.2.zip` 共 10 文件，压缩后 3,568,289 字节（3.40 MiB），解压后 10,602,868 字节（10.11 MiB），SHA-256 为 `0B44AD762E1542C50D818C80938BC78D176EF88CE87CABA4FFA254E49FB4A7D7`，场景模块 `terminal-93dbf4c0f0f4.mjs`，已通过官方 `dev/folium/check.mjs` 无问题检查。
+
+---
+
+# Folia-RhineLab 0.3.1 Folium 2 公开接口升级与 Awesome-Folia 适配验证
+
+2026-12-13 根据 Folium 模组市场 `#344` 审查反馈完成全公开接口升级与 Awesome-Folia 应用内安装命名对齐。
+
+- **彻底移除宿主私有依赖**：
+  - 删除 `src/terminal.mjs` 对 `f.internals?.stores?.playback` 的读取，改由 `src/queue.mjs` 通过公开、同步、免权限且零网络的 `folium.omni.describeSong(song)` 提取在线歌曲封面与时长，非在线或异常场景安全降级；
+  - 删除 `src/queue.mjs` 的 `localSignals()` 及对宿主内部产物 `assets/motionSignals-mvPrm0GV.js` 的动态导入，歌词时钟改用公开播放进度，播放律动改由 `src/spectrum.mjs` 的 `fillPlaybackPulse` 纯本地柔和波形驱动；
+  - 逐一核对全部 8 个 `folium.events.on` 事件名，100% 匹配 Folium 2.1 `FoliumNotificationEvents` 白名单。
+- **清单与打包升级**：`mod.json` 升级为 `"folium": 2`、版本 `0.3.1`，补全 `repository` 与 `bugs` 字段；`build.cjs` 输出文件名改为 `${manifest.id}-${manifest.version}.zip`（即 `folia-rhinelab-0.3.1.zip`），匹配 Awesome-Folia 应用内安装规范。
+- **测试与验证**：
+  - Node 单元测试 **48 / 48 全部通过**（新增 Folium 2 清单、公开 `omni.describeSong` 异常降级与零私有接口回归断言）；
+  - 严格模拟 Folium 2（无 `internals`、未知事件名抛 `unknown-event:`）的无窗口 Chrome 真实挂载与 WebGL 渲染实测通过：**0 报错**，封面加载成功（`hasCover: true`）、时长 `03:05` 与同步歌词显示准确、播放律动正常（`spectrum: 54`）；
+  - 安装包 `dist/folia-rhinelab-0.3.1.zip` 共 10 文件，压缩后 3,567,727 字节（3.40 MiB），解压后 10,600,708 字节（10.11 MiB），SHA-256 为 `E2263AC775BB82CB23945BD7A51772826D2C9F0F1C1AACAA4C27FAB1CCA10799`，场景模块 `terminal-1a0cea66dc2f.mjs`；打包产物私有接口残留扫描 0 命中；
+  - `mod/` 与本机 Folia 模组目录双双通过官方 `dev/folium/check.mjs` 无问题检查（`no problem found`）。
+
+---
+
 # Folia-RhineLab 0.3.0 上游同步与 PV 还原验证
 
 2026-12-12 对照上游 `LBEILC/RhineLabUI` 最新 `main`（`12cc5e4013acb9408f753ff71de6b8492299b7c8`）及原 PV 参考视频完成精准同步与回归验证。

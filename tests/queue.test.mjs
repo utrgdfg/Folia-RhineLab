@@ -42,10 +42,22 @@ test('分页期间改变队列时放弃混合快照',()=>{
   pb.getQueue=o=>{if(o.offset)change();return page(o)}
   assert.throws(()=>readQueue(pb,{}),/队列正在变化/)
 })
-test('只读取对应封面，不执行歌曲元数据里的脚本地址',()=>{
-  const raw={playQueue:[{id:0,durationMs:2400,album:{coverUrl:'https://example.org/0'}},{id:1,coverUrl:'javascript:bad()'},{id:9,coverUrl:'https://example.org/9'}]}
-  const tracks=readQueue(source(3).pb,raw).items.map(trackOf)
+test('通过公开 omni.describeSong 读取封面与时长，过滤脚本协议并安全处理异常',()=>{
+  const table={
+    '0':{durationMs:2400,coverUrl:'https://example.org/0'},
+    '1':{durationMs:1800,coverUrl:'javascript:bad()'},
+    '2':null,
+  }
+  const omni={
+    describeSong(song){
+      if(song.id==='2') throw new Error('unavailable')
+      return table[song.id]??null
+    }
+  }
+  const tracks=readQueue(source(3).pb,omni).items.map(trackOf)
   assert.equal(tracks[0].duration,2.4)
+  assert.equal(tracks[1].duration,1.8)
+  assert.equal(tracks[2].duration,0)
   assert.deepEqual(tracks.map(t=>t.coverUrl),['https://example.org/0','',''])
 })
 test('每首歌来自不同专辑时按队列均匀分排，绝不出现一排一首歌，且保持原队列下标顺序',()=>{

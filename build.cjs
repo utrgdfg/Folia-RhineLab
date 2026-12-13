@@ -26,5 +26,5 @@ if(size>16*1024*1024 || Object.keys(files).length>300) throw Error('超过市场
 const out=process.env.RHINE_OUT || 'dist'
 fs.mkdirSync(out,{recursive:true})
 const zip=zipSync(files,{level:6,mtime:new Date(2026,11,12)})
-fs.writeFileSync(path.join(out,'Folia-RhineLab-'+manifest.version+'.zip'),zip)
+fs.writeFileSync(path.join(out,manifest.id+'-'+manifest.version+'.zip'),zip)
 console.log({files:Object.keys(files).length,size,zip:zip.length})
