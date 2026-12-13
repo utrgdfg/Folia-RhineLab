@@ -117,6 +117,13 @@ const template=`
 </div>
 </div>
 <div class="pref-group">
+<div class="pref-head"><span>档案面样式</span><small>FACE STYLE · 封面填充整面</small></div>
+<div class="pref-seg cols-3" role="group" aria-label="档案面样式">
+<button type="button" data-pref="faceStyle" data-value="glass">磨砂玻璃</button>
+<button type="button" data-pref="faceStyle" data-value="cover">封面填充</button>
+</div>
+</div>
+<div class="pref-group">
 <div class="pref-head"><span>终端标志</span><small>TERMINAL MARK</small></div>
 <div class="pref-seg ${HAS_OFFICIAL_FAN_MARK?'cols-4':'cols-3'}" role="group" aria-label="终端标志">
 <button type="button" data-pref="logoPreset" data-value="default">默认</button>
@@ -517,6 +524,7 @@ export async function start(root,f,signal,prefs){
       rhythm:prefs.rhythm||'wave',
       ambient:prefs.ambient===false?'off':'on',
       spineLyric:prefs.spineLyric===true?'on':'off',
+      faceStyle:prefs.faceStyle==='cover'?'cover':'glass',
     }
     for(const btn of $$('[data-pref]')){
       const active=values[btn.dataset.pref]===btn.dataset.value
@@ -1423,6 +1431,10 @@ export async function start(root,f,signal,prefs){
       prefs.uiStyle=value==='card'?'card':'pv'
       lab.dataset.ui=prefs.uiStyle
       if(detail) requestAnimationFrame(()=>docDecrypt.refresh())
+    }else if(pref==='faceStyle'){
+      // 档案面样式切换：立即调用场景 setFaceStyle 切换 3D 卡片面（玻璃 ↔ 封面填充），随后由下方统一持久化。
+      prefs.faceStyle=value==='cover'?'cover':'glass'
+      scene?.setFaceStyle(prefs.faceStyle)
     }else if(pref==='logoPreset'){
       prefs.logoPreset=value
       applyLogoUI()
@@ -1739,6 +1751,7 @@ export async function start(root,f,signal,prefs){
     if(signal.aborted)return
     scene.setQuality(qualityPresets[prefs.quality])
     scene.setAntialiasStyle(prefs.aaStyle==='soft'?'soft':'crisp')
+    scene.setFaceStyle(prefs.faceStyle==='cover'?'cover':'glass')
     observer=new ResizeObserver(resize);observer.observe(host);resize()
     scene.warmUp()
     ready=true;message('')

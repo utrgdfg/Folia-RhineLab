@@ -167,10 +167,11 @@ export class ArchiveVault {
       if (savedPrefs && typeof savedPrefs === 'object') {
         // Older versions saved floatingLyric=true even for unrelated settings changes.
         // Require an explicit choice for the optional print on the cassette.
-        for (const k of ['dark', 'quality', 'aaStyle', 'rhythm', 'entrance', 'typeface', 'ambient', 'spineLyric', 'uiStyle', 'logoPreset']) {
+        for (const k of ['dark', 'quality', 'aaStyle', 'rhythm', 'entrance', 'typeface', 'ambient', 'spineLyric', 'uiStyle', 'logoPreset', 'faceStyle']) {
           if (savedPrefs[k] !== undefined) prefs[k] = savedPrefs[k]
         }
         if (prefs.aaStyle !== undefined) prefs.aaStyle = prefs.aaStyle === 'soft' ? 'soft' : 'crisp'
+        if (prefs.faceStyle !== undefined) prefs.faceStyle = prefs.faceStyle === 'cover' ? 'cover' : 'glass' // 档案面样式：仅 cover 启用封面填充，其余（含旧存档缺失）回退磨砂玻璃
       }
       const savedNotes = await this.storage.get('songNotes')
       if (savedNotes && typeof savedNotes === 'object') {
@@ -215,6 +216,7 @@ export class ArchiveVault {
       ambient: prefs.ambient !== false,
       spineLyric: prefs.spineLyric === true,
       uiStyle: prefs.uiStyle === 'card' ? 'card' : 'pv',
+      faceStyle: prefs.faceStyle === 'cover' ? 'cover' : 'glass', // 档案面样式持久化（glass 默认 / cover 封面填充）
       logoPreset: validPresets.includes(prefs.logoPreset) ? prefs.logoPreset : 'default',
     }
     this.pendingPrefs = snapshot

@@ -171,6 +171,7 @@ button:disabled{opacity:.32;cursor:default}
   padding:3px;border-radius:8px;background:var(--seg-bg)
 }
 .pref-seg.cols-2{grid-template-columns:repeat(2,1fr)}
+.pref-seg.cols-3{grid-template-columns:repeat(3,1fr)}
 .pref-seg.cols-4{grid-template-columns:repeat(4,1fr)}
 .pref-seg button{
   display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;

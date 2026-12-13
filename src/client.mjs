@@ -4,7 +4,8 @@ const label = {'zh-CN':'莱茵生命',en:'Rhine Lab'}
 export default function activate(folium) {
   if (folium.env?.context && folium.env.context !== 'main') return
   let active, autoTimer, opened=false
-  const prefs = {boot:true, dark:false, quality:'high', aaStyle:'crisp', rhythm:'wave', entrance:'sea', typeface:'lab', ambient:true, spineLyric:false, uiStyle:'pv', logoPreset:'default'}
+  // faceStyle：档案面样式，glass=默认磨砂玻璃，cover=封面整面填充（由 ArchiveVault 覆盖已存值）。
+const prefs = {boot:true, dark:false, quality:'high', aaStyle:'crisp', rhythm:'wave', entrance:'sea', typeface:'lab', ambient:true, spineLyric:false, uiStyle:'pv', logoPreset:'default', faceStyle:'glass'}
   function mount(container) {
     opened=true
     clearTimeout(autoTimer)
