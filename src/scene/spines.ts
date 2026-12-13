@@ -27,6 +27,7 @@ export const COVER_SIZE = 1.02
 export const COVER_POSITION: [number, number, number] = [2.28 - COVER_SIZE / 2, 2.68, 0.258]
 const MAX_CONCURRENT = 8
 const UPLOAD_INTERVAL_MS = 320
+const BG_UPLOAD_INTERVAL_MS = 2400
 const GLIDE_VISIBLE_UPLOAD_MS = 220
 
 // Module-level persistent square artwork cache survives Folia unmounting/remounting the home tab
@@ -576,7 +577,7 @@ export class SpineAtlas {
       !immediate &&
       !hasUnuploadedVisible &&
       (this.loading > 0 || this.pendingCovers.length > 0) &&
-      now - this.lastUpload < UPLOAD_INTERVAL_MS
+      now - this.lastUpload < BG_UPLOAD_INTERVAL_MS
     ) {
       return false
     }

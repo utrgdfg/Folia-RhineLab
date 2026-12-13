@@ -2,7 +2,7 @@
   "folium": 1,
   "id": "folia-rhinelab",
   "name": "莱茵生命 · Folia-RhineLab",
-  "version": "0.3.5",
+  "version": "0.3.6",
   "author": "jeegay",
   "description": "在可旋转、可拆解的三维玻璃档案中浏览播放队列，支持点歌、同步歌词、声学均衡器、单曲色卡与音效记忆，以及通过当前已登录平台音源全网搜歌。独立非官方同人项目。",
   "preview": "preview.jpg",

@@ -325,7 +325,7 @@ export async function start(root,f,signal,prefs){
   let selected=0,snapshot={items:[],currentIndex:-1},detail=false,mode='',searchTab='queue',omniProvider=''
   let openPopover='',lines=[],line=-1,boot,bootStart=0,arrivalTime=-1,entryTarget=null,previousSong,nowIndex=-1,stageScale=1
   let currentDuration=0,seeking=false,seekRatio=0,aiTheme=null,eqState=null,eqDraft=null,volTimer=0,lastAutoEqKey=''
-  let launchState=null,lastMoodCss='',wasGliding=false,glideUiDirty=false,leftForPlayer=false,wasHiddenBox=false,playerFlagTimer=0,returnFrame=0,recoverTimer=0,recovering=false,recoverCount=0
+  let launchState=null,lastMoodCss='',wasGliding=false,glideUiDirty=false,leftForPlayer=false,wasHiddenBox=false,playerFlagTimer=0,returnFrame=0,recoverTimer=0,recovering=false,recoverCount=0,suspended=false,queueDirtyWhileSuspended=false
   let store
   try {store=f.internals?.stores?.playback} catch {}
   const raw=()=>store?.getState?.()??{}
@@ -1214,10 +1214,16 @@ export async function start(root,f,signal,prefs){
   readEq()
 
   clean.push(f.events.on('playback.queueChanged',e=>{
+    if(suspended){
+      if(!e.version || e.version!==snapshot.version) queueDirtyWhileSuspended=true
+      else nowIndex=e.currentIndex
+      return
+    }
     if(e.version && e.version===snapshot.version){nowIndex=e.currentIndex;tick=0;return}
     refresh()
   }))
   clean.push(f.events.on('lyrics.loaded',e=>{
+    if(suspended)return
     const state=pb.getState()
     if(e.song && key(e.song)!==key(state.song))return
     // Folia may deliver lyrics between songChanged and the next playback tick.
@@ -1226,12 +1232,12 @@ export async function start(root,f,signal,prefs){
     displayLyrics(signals.lyricTime?.()??state.position,true)
   }))
   clean.push(f.events.on('playback.songChanged',()=>{tick=0}))
-  clean.push(f.events.on('playback.failed',()=>message('Folia 无法播放这首歌，请检查音源')))
-  clean.push(f.events.on('playback.volumeChanged',e=>syncVolumeUI(e)))
-  clean.push(f.events.on('playback.loopModeChanged',e=>syncLoopUI(e?.mode)))
-  clean.push(f.events.on('theme.changed',e=>{aiTheme=e?.theme||null;applyMoodAndVaultUI();if(line>=0)displayLyrics(pb.getState().position,true)}))
+  clean.push(f.events.on('playback.failed',()=>{if(!suspended)message('Folia 无法播放这首歌，请检查音源')}))
+  clean.push(f.events.on('playback.volumeChanged',e=>{if(!suspended)syncVolumeUI(e)}))
+  clean.push(f.events.on('playback.loopModeChanged',e=>{if(!suspended)syncLoopUI(e?.mode)}))
+  clean.push(f.events.on('theme.changed',e=>{aiTheme=e?.theme||null;if(suspended)return;applyMoodAndVaultUI();if(line>=0)displayLyrics(pb.getState().position,true)}))
   clean.push(f.events.on('equalizer.changed',e=>{
-    if(e?.state){eqState=e.state;eqDraft=[...eqState.gains];if(openPopover==='eq')renderEq()}
+    if(e?.state){eqState=e.state;eqDraft=[...eqState.gains];if(!suspended&&openPopover==='eq')renderEq()}
   }))
 
   // ---- Interactive Controls Wiring ----
@@ -1510,6 +1516,7 @@ export async function start(root,f,signal,prefs){
     hudTimer=setTimeout(()=>{delete lab.dataset.intro;updateLyricPlacement()},1150)
   }
   function resize(){
+    if(suspended||signal.aborted)return
     if(!host.clientWidth||!host.clientHeight){
       if(ready) wasHiddenBox=true
       return
@@ -1594,7 +1601,7 @@ export async function start(root,f,signal,prefs){
   let lastAudioCheck=0
   const vizSmooth=new Float32Array(8)
   function animate(ms){
-    if(signal.aborted||document.hidden)return
+    if(signal.aborted||document.hidden||suspended)return
     if(host.clientWidth<=0||host.clientHeight<=0){
       if(ready) wasHiddenBox=true
       return
@@ -1801,7 +1808,7 @@ export async function start(root,f,signal,prefs){
     }
   }
   function wakeScene(){
-    if(signal.aborted||document.hidden) return
+    if(signal.aborted||document.hidden||suspended) return
     if(launchState?.dispatched) finishLaunchCleanup()
     if(scene?.isContextLost){
       scheduleRecover(0)
@@ -1835,8 +1842,63 @@ export async function start(root,f,signal,prefs){
     f.log.error('RhineLab',String(error));scene?.dispose();scene=null;ready=false
     message('三维场景不可用 · '+error.message,0)
   }
+  function suspend(){
+    if(signal.aborted||suspended) return
+    suspended=true
+    cancelAnimationFrame(frame);frame=0
+    cancelAnimationFrame(returnFrame);returnFrame=0
+    clearTimeout(timeout);clearTimeout(refreshTimer);clearTimeout(hudTimer);clearTimeout(omniTimer);clearTimeout(volTimer);clearTimeout(launchTimer);clearTimeout(artTimer);clearTimeout(playerFlagTimer);clearTimeout(recoverTimer)
+    omniAbort?.abort()
+    if(boot) skip(false)
+    if(launchState) finishLaunchCleanup()
+    if(viewer?.isOpen) viewer.close()
+    setPopover('')
+    if(mode) showDrawer('')
+    vault.dispose()
+  }
+  function resume(){
+    if(signal.aborted) return
+    suspended=false
+    wasHiddenBox=false
+    leftForPlayer=false
+    clearTimeout(playerFlagTimer)
+    let needsRefresh=queueDirtyWhileSuspended
+    queueDirtyWhileSuspended=false
+    if(!needsRefresh){
+      try{
+        const head=pb.getQueue({limit:1})
+        if(head.version!==snapshot.version || head.length!==snapshot.items.length) needsRefresh=true
+        else nowIndex=head.currentIndex
+      }catch{needsRefresh=true}
+    }
+    if(needsRefresh) refresh()
+    syncVolumeUI()
+    syncLoopUI()
+    readHostTheme()
+    readEq()
+    tick=0
+    playing=sync()
+    if(scene?.isContextLost){
+      scheduleRecover(0)
+      return
+    }
+    if(host.clientWidth>0&&host.clientHeight>0){
+      scene?.resize()
+      scene?.invalidate()
+      stageScale=Math.min(host.clientWidth/1920,host.clientHeight/1080)
+      stage.style.transform='translate(-50%,-50%) scale('+stageScale+')'
+      playReturnEntrance()
+      scene?.update(performance.now()/1000)
+    }else if(ready){
+      wasHiddenBox=true
+    }
+    host.focus({preventScroll:true})
+    cancelAnimationFrame(frame)
+    frame=requestAnimationFrame(animate)
+  }
   lab.style.visibility=''
   ;(boot?$('#skip'):host).focus({preventScroll:true})
   cancelAnimationFrame(frame)
   frame=requestAnimationFrame(animate)
+  return {suspend,resume}
 }

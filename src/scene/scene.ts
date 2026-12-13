@@ -975,7 +975,7 @@ export class ArchiveScene {
     this.model.position.copy(this.cellPosition(this.selectedCell));
     this.spines ??= new SpineAtlas(this.scene, this.spineInk);
     this.spines.setDark(this.darkMode);
-    this.spines.preload(this.catalog, this.selectedRecord);
+    this.spines.preload(this.catalog, this.selectedRecord, 96);
     this.loaded = true;
   }
 
@@ -984,7 +984,7 @@ export class ArchiveScene {
     if (!this.loaded || this.disposed) return;
     this.spines ??= new SpineAtlas(this.scene, this.spineInk);
     this.spines.setDark(this.darkMode);
-    this.spines.preload(this.catalog, this.selectedRecord);
+    this.spines.preload(this.catalog, this.selectedRecord, 96);
     this.spines.flushTexture(this.renderer, true);
     this.paintTopSpine(this.lastCoverImage || getPersistentCover(this.mediaArchive?.coverUrl));
     // Ensure detail-only interior meshes & mechanism compile during startup rather than mid-interaction.
@@ -1025,7 +1025,7 @@ export class ArchiveScene {
     this.catalog.update(collections);
     if (this.loaded) {
       this.spines ??= new SpineAtlas(this.scene, this.spineInk);
-      this.spines.preload(this.catalog, this.selectedRecord);
+      this.spines.preload(this.catalog, this.selectedRecord, 96);
     }
     // The adapter immediately reselects by stable IDs. Leave the old artwork
     // intact until select() has cloned any cassette that is returning home.
@@ -3316,7 +3316,7 @@ export class ArchiveScene {
     // Keep spine tile indices locked to the frustum-compacted instanceMatrix even
     // during launch zoom, while deferring texture uploads cleanly.
     const strictDeferUpload = Boolean(this.launch);
-    const deferAtlasUpload = activeGlide || cameraMoving || liftMoving;
+    const deferAtlasUpload = activeGlide || cameraMoving || liftMoving || Boolean(this.entranceWave);
     const outgoingProtected = this.outgoing.length
       ? this.outgoing
           .map((o) => this.catalog.records[fileAtCell(o.cell, this.catalog)]?.track?.id)

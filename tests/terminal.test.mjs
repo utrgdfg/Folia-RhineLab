@@ -1023,3 +1023,18 @@ test('3D 画布防偶发空白回归：0x0 缓冲防护、webglcontextlost 恢�
   assert.match(termSrc,/listen\(window,'focus'/, '窗口重新聚焦时应触发 wakeScene 强制重绘防清空透明')
   assert.match(termSrc,/scene\?\.invalidate\(\)/,'切回前台与窗口缩放时应强制失效 RenderState 重绘')
 })
+
+test('热休眠秒切复挂与入场期零后台纹理轰炸回归',()=>{
+  const clientSrc=readFileSync(new URL('../src/client.mjs',import.meta.url),'utf8')
+  const termSrc=readFileSync(new URL('../src/terminal.mjs',import.meta.url),'utf8')
+  const sceneSrc=readFileSync(new URL('../src/scene/scene.ts',import.meta.url),'utf8')
+  const spinesSrc=readFileSync(new URL('../src/scene/spines.ts',import.meta.url),'utf8')
+  assert.match(clientSrc,/reused\.handle\.resume\(\)/,'切回首页时应直接复用热休眠实例而跳过 WebGL 重建')
+  assert.match(clientSrc,/handle\.suspend\(\)/,'临时离开首页时应暂停渲染进入热休眠而非立即销毁上下文')
+  assert.match(clientSrc,/STANDBY_TTL_MS/,'热休眠应设置空闲超时自动回收显存')
+  assert.match(clientSrc,/destroyStandby\(\)/,'禁用或卸载模组时应立即彻底销毁休眠实例')
+  assert.match(termSrc,/return \{suspend,resume\}/,'terminal.start 应暴露 suspend/resume 生命周期控制')
+  assert.match(termSrc,/if\(signal\.aborted\|\|document\.hidden\|\|suspended\)return/,'休眠期间 animate 必须完全停转保持零消耗')
+  assert.match(sceneSrc,/deferAtlasUpload = activeGlide \|\| cameraMoving \|\| liftMoving \|\| Boolean\(this\.entranceWave\)/,'海浪入场动画期间应开启纹理上传节流保护')
+  assert.match(spinesSrc,/const BG_UPLOAD_INTERVAL_MS = 2400/,'屏幕外后台封面合批间隔应放宽以杜绝频繁 32MB 纹理上传卡顿')
+})
