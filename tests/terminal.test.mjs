@@ -192,6 +192,29 @@ test('ArchiveVault 可持久化读取与清理单曲专属色卡和音效记忆�
   v1.dispose();v2.dispose()
 })
 
+test('PV 待机封面默认收起，独立记住保留和恢复自动隐藏',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const saved={prefs:{spineLyric:true,uiStyle:'pv'}}
+  const vault=new ArchiveVault({get:async key=>saved[key],set:async(key,value)=>{saved[key]=value}})
+  const prefs={keepIdleCovers:false}
+  await vault.load(prefs)
+  assert.equal(prefs.keepIdleCovers,false)
+  for(const enabled of [true,false]){
+    vault.savePrefs({...prefs,keepIdleCovers:enabled})
+    t.mock.timers.tick(300)
+    const loaded={}
+    await vault.load(loaded)
+    assert.equal(loaded.keepIdleCovers,enabled)
+    assert.equal(loaded.spineLyric,true)
+    assert.equal(loaded.uiStyle,'pv')
+  }
+  saved.prefs.keepIdleCovers='false'
+  const malformed={}
+  await vault.load(malformed)
+  assert.equal(malformed.keepIdleCovers,false)
+  vault.dispose()
+})
+
 test('旧版的默认浮层开关不会自动启用顶边印字，手动开关后保留选择',async t=>{
   t.mock.timers.enable({apis:['setTimeout']})
   const saved={prefs:{dark:true,typeface:'book',floatingLyric:true}}
@@ -339,7 +362,7 @@ test('双击启封拆解转场曲线按「抬升变透 → 六层拆解侧转 �
   assert.equal(cd0.clarity,1,'详情态启封起始玻璃已清透')
 })
 
-function spineFixture(){
+function spineFixture(overrides={}){
   const {buildSync}=require('esbuild')
   const {fileURLToPath}=require('node:url')
   const THREE=require('three')
@@ -356,7 +379,7 @@ function spineFixture(){
     fillText(t,x){texts.push({t,x})},
   }
   const document={createElement:()=>({getContext:()=>ctx})}
-  vm.runInNewContext(out.outputFiles[0].text,{module:mod,exports:mod.exports,require,document,performance})
+  vm.runInNewContext(out.outputFiles[0].text,{module:mod,exports:mod.exports,require,document,performance,...overrides})
   return {THREE,...mod.exports,ctx,texts,images,clears}
 }
 
@@ -534,6 +557,39 @@ test('长队列复用图集槽位时，上传前不显示被淘汰的封面或�
   assert.equal(atlas.getUploadedSlot('524'),null)
 })
 
+test('滑动按槽位更新标题与封面，每批只重建一次 mipmap，换图不重复上传标题',()=>{
+  const {SpineInk,SpineAtlas,THREE,ctx}=spineFixture()
+  const atlas=new SpineAtlas(new THREE.Scene(),new SpineInk())
+  const records=Array.from({length:525},(_,i)=>({track:{id:String(i),title:'Track '+i}}))
+  atlas.preload({records},250)
+  atlas.flushTexture(undefined,true)
+  const calls=[],props={__version:atlas.texture.version,__webglTexture:{}}
+  ctx.getImageData=(x,y,w,h)=>({data:new Uint8ClampedArray(w*h*4)})
+  const gl={pixelStorei(){},texSubImage2D(t,l,x,y,w,h){calls.push([x,y,w,h])},generateMipmap(){calls.push('mip')}}
+  const renderer={properties:{get:()=>props},capabilities:{maxTextureSize:4096},getContext:()=>gl,
+    state:{activeTexture(){},bindTexture(){},unbindTexture(){}}}
+  const before=atlas.stateVersion
+  const tile=atlas.ensureTile('524','New','',new Set())
+  assert.equal(atlas.getUploadedSlot('524'),null)
+  assert.equal(atlas.flushTexture(renderer),true)
+  assert.notEqual(atlas.stateVersion,before)
+  assert.equal(atlas.texture.version,props.__version)
+  const slot=tile.slot
+  const cover=[3328+48*(slot%13),2048-48*(1+Math.floor(slot/13)),48,48]
+  assert.deepEqual(calls,[[416*(slot%8),2048-32*(1+Math.floor(slot/8)),416,32],cover,'mip'])
+  calls.length=0
+  tile.coverDrawn=true
+  atlas.textureDirty=true
+  assert.equal(atlas.flushTexture(renderer),true)
+  assert.equal(atlas.flushTexture(renderer),false)
+  assert.deepEqual(calls,[cover,'mip'])
+  assert.equal(tile.coverUploaded,true)
+  props.__webglTexture=undefined
+  atlas.ensureTile('523','Next','',new Set())
+  assert.equal(atlas.flushTexture(renderer),true)
+  assert.equal(atlas.texture.version,props.__version+1)
+})
+
 test('同一曲目在短队列循环出现时只给最近一份档案印歌词',()=>{
   const {SpineInk,SpineAtlas,THREE}=spineFixture()
   const ink=new SpineInk(),atlas=new SpineAtlas(new THREE.Scene(),ink)
@@ -571,7 +627,7 @@ test('SpineAtlas 切换明暗主题时无视下载节流与移动延迟立即上
   const catalog={records,laneCount:1,columnFiles:()=>[0],fileLocation:()=>({row:12,lane:0})}
   atlas.preload(catalog,0)
   atlas.flushTexture(undefined,true)
-  atlas.loading=3
+  atlas.requests.set(atlas.cache.get('0'),Infinity)
   atlas.setDark(true)
   assert.equal(atlas.flushTexture(undefined,false,true),true)
   assert.equal(atlas.flushTexture(undefined,false,true),false)
@@ -732,7 +788,7 @@ test('自定义 SVG 安全清洗器彻底拦截脚本与外链并保留合法矢
     HAS_OFFICIAL_FAN_MARK,
   }=mod.exports
 
-  assert.equal(HAS_OFFICIAL_FAN_MARK,true)
+  assert.equal(HAS_OFFICIAL_FAN_MARK,false)
   const malicious=[
     '<svg viewBox="0 0 10 10"><script>alert(1)</script><path d="M0 0h10"/></svg>',
     '<svg viewBox="0 0 10 10"><path d="M0 0h10" onload="alert(1)"/></svg>',
@@ -776,14 +832,14 @@ test('自定义 SVG 安全清洗器彻底拦截脚本与外链并保留合法矢
   assert.equal(validateCustomPngDataUrl('data:image/png;base64,iVBORw0KGgo=').ok,true)
   assert.equal(validateCustomPngDataUrl('data:image/svg+xml;base64,PHN2Zz4=').ok,false)
 
-  // 四模式解析与空自定义自动回退
+  // 旧标志迁移与空自定义自动回退
   assert.equal(resolveLogoPreset('default',null),'default')
-  assert.equal(resolveLogoPreset('original',null),'original')
+  assert.equal(resolveLogoPreset('original',null),'default')
   assert.equal(resolveLogoPreset('minimal',null),'minimal')
   assert.equal(resolveLogoPreset('custom',null),'default','未导入自定义素材时应安全回退默认标志')
   const customSvg={kind:'svg',data:cleaned.svg,name:'test.svg',viewBox:'0 0 100 100'}
   assert.equal(resolveLogoPreset('custom',customSvg),'custom')
-  assert.match(renderBrandMarkMarkup({preset:'original'}),/M156 75/)
+  assert.equal(renderBrandMarkMarkup({preset:'original'}),renderBrandMarkMarkup({preset:'default'}))
   assert.match(renderBrandMarkMarkup({preset:'minimal'}),/r="56"/)
   assert.match(renderBrandMarkMarkup({preset:'custom',custom:customSvg}),/custom-logo-svg/)
   const labelUrl=renderLabelMarkDataUrl({preset:'custom',custom:{kind:'svg',data:cleanedColor.svg,name:'color.svg',viewBox:'0 0 64 32'}})
@@ -796,13 +852,13 @@ test('ArchiveVault 可持久化终端标志预设与本地自定义素材，并�
   const mem=new Map()
   const storage={get:async k=>mem.get(k),set:async(k,v)=>mem.set(k,structuredClone(v))}
   const v1=new ArchiveVault(storage)
-  v1.savePrefs({logoPreset:'original',uiStyle:'pv',dark:true})
+  v1.savePrefs({logoPreset:'minimal',uiStyle:'pv',dark:true})
   v1.setCustomLogo({kind:'svg',data:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0h10"/></svg>',name:'my.svg',viewBox:'0 0 10 10'})
   t.mock.timers.tick(400)
   const v2=new ArchiveVault(storage)
   const loadedPrefs={logoPreset:'default'}
   await v2.load(loadedPrefs)
-  assert.equal(loadedPrefs.logoPreset,'original','重启后应恢复上次选择的终端标志预设')
+  assert.equal(loadedPrefs.logoPreset,'minimal','重启后应恢复上次选择的终端标志预设')
   assert.equal(v2.getCustomLogo()?.name,'my.svg','重启后应恢复本地自定义标志素材')
   v2.setCustomLogo(null)
   v2.savePrefs({...loadedPrefs,logoPreset:'default'})
@@ -892,26 +948,84 @@ test('默认强调色为经典莱茵橙，设置面板移除色彩意境并提�
   v1.dispose();v2.dispose();v3.dispose()
 })
 
-test('移除独立官方素材模块内容后，原作预设自动隐藏并无损回退默认标志',async()=>{
-  const {build}=require('esbuild')
-  const {fileURLToPath}=require('node:url')
-  const out=await build({
-    entryPoints:[fileURLToPath(new URL('../src/scene/brand.ts',import.meta.url))],
-    bundle:true,write:false,format:'cjs',platform:'node',target:'es2022',
-    plugins:[{
-      name:'mock-removed-official-fan',
-      setup(b){
-        b.onResolve({filter:/brand-official-fan/},()=>({path:'virtual:removed-fan',namespace:'mock'}))
-        b.onLoad({filter:/.*/,namespace:'mock'},()=>({contents:'export const OFFICIAL_FAN_MARK = null;',loader:'ts'}))
-      },
-    }],
-  })
-  const mod={exports:{}}
-  vm.runInNewContext(out.outputFiles[0].text,{module:mod,exports:mod.exports})
-  assert.equal(mod.exports.HAS_OFFICIAL_FAN_MARK,false,'置空官方素材后应隐藏原作风格选项')
-  assert.equal(mod.exports.OFFICIAL_FAN_NOTICE,'')
-  assert.equal(mod.exports.resolveLogoPreset('original',null),'default','历史保存的原作风格应自动回退默认标志')
-  assert.match(mod.exports.renderBrandMarkMarkup({preset:'original'}),/M55 12H255/,'渲染应无损回退到默认原创标志')
+test('旧标志设置回退到默认，不改变画质和本地存储',async()=>{
+  const saved={logoPreset:'original',quality:'original'}
+  const vault=new ArchiveVault({get:k=>k==='prefs'?saved:null})
+  const prefs={}
+  await vault.load(prefs)
+  assert.equal(prefs.logoPreset,'default')
+  assert.equal(prefs.quality,'original')
+  assert.equal(saved.logoPreset,'original')
+  vault.dispose()
+})
+
+function coverFixture(){
+  let now=0
+  const requests=[]
+  class Image{
+    set src(url){this.url=url;requests.push(this)}
+    removeAttribute(){this.cancelled=true}
+    succeed(){this.naturalWidth=this.naturalHeight=64;this.onload?.()}
+  }
+  const {SpineInk,SpineAtlas,THREE}=spineFixture({Image,performance:{now:()=>now}})
+  const atlas=new SpineAtlas(new THREE.Scene(),new SpineInk())
+  const mesh=new THREE.InstancedMesh(new THREE.BufferGeometry(),new THREE.MeshBasicMaterial(),32)
+  const records=Array.from({length:24},(_,i)=>({track:{id:String(i),title:String(i),coverUrl:'pic-'+i}}))
+  const catalog={records,columnFiles:lane=>Array.from({length:12},(_,i)=>lane*12+i)}
+  const frame=(time,lane,rows)=>{
+    now=time
+    atlas.update(rows.map(row=>({lane,row:row+12})),mesh,catalog,{lane,row:12},true)
+  }
+  return {requests,atlas,frame,records}
+}
+
+test('快滑换列优先补当前列，超时和旧请求回调不能覆盖新图',()=>{
+  const {requests,atlas,frame}=coverFixture()
+  frame(0,0,[0,1,2,3,4,5,6,7,8,9,10,11])
+  const late=requests[0].onload
+  assert.equal(requests.length,8)
+  frame(100,1,[3,2,1,0,12])
+  assert.equal(requests.length,8)
+  frame(1250,1,[3,2,1,0,12])
+  assert.deepEqual(requests.slice(8).map(r=>r.url),['pic-12','pic-13','pic-14'])
+  assert.equal(atlas.requests.size,8)
+  requests[0].naturalWidth=64
+  late()
+  assert.equal(atlas.cache.get('0').coverPending,false)
+  assert.equal(atlas.requests.size,8)
+  requests[8].succeed()
+  frame(1280,1,[0,1,2,3])
+  assert.equal(atlas.cache.get('12').coverUploaded,true)
+  frame(6500,1,[0,1,2,3])
+  assert.equal(requests[9].cancelled,true)
+  frame(7200,1,[0,1,2,3])
+  assert.equal(requests.filter(r=>r.url==='pic-13').length,2)
+  atlas.clear()
+  assert.equal(atlas.requests.size,0)
+})
+
+test('缩略图只在可见时有限重试，高清封面可补回同一首歌的灰框',()=>{
+  const {requests,atlas,frame,records}=coverFixture()
+  records[1].track.coverUrl=''
+  frame(0,0,[0,1])
+  requests[0].onerror()
+  frame(600,0,[0,1])
+  frame(750,0,[1])
+  assert.equal(requests.length,1)
+  frame(800,0,[0,1])
+  requests[1].onerror()
+  frame(2800,0,[0,1])
+  requests[2].onerror()
+  frame(12000,0,[0,1])
+  assert.equal(requests.length,3)
+  const hd={naturalWidth:256,naturalHeight:256}
+  atlas.supplyCover('0','other',hd)
+  assert.equal(atlas.cache.get('0').coverDrawn,false)
+  atlas.supplyCover('0','pic-0',hd)
+  frame(12050,0,[0,1])
+  assert.equal(atlas.cache.get('0').coverUploaded,true)
+  assert.equal(atlas.cache.get('1').coverDrawn,false)
+  assert.equal(requests.length,3)
 })
 
 test('SpineAtlas 封面加载失败或已解码待绘制时不每帧重复请求，杜绝重试风暴',()=>{
@@ -1016,10 +1130,9 @@ test('3D 画布防偶发空白回归：0x0 缓冲防护、webglcontextlost 恢�
   assert.match(sceneSrc,/const initW = Math\.max\(1, container\.clientWidth\)/,'ArchiveScene 构造阶段应防止 0 宽创建残废 FBO')
   assert.match(sceneSrc,/const initH = Math\.max\(1, container\.clientHeight\)/,'ArchiveScene 构造阶段应防止 0 高创建残废 FBO')
   assert.match(sceneSrc,/"webglcontextlost"[\s\S]*?event\.preventDefault\(\)/,'必须监听 webglcontextlost 并调用 preventDefault 允许上下文恢复')
-  assert.match(sceneSrc,/"webglcontextrestored"[\s\S]*?this\.spines\?\.flushTexture\(this\.renderer, true\)/,'上下文恢复时应重刷贴图与状态避免白板')
   assert.match(sceneSrc,/get isContextLost\(\)/,'ArchiveScene 应暴露 isContextLost 供宿主循环监测')
   assert.match(sceneSrc,/invalidate\(\)/,'ArchiveScene 应暴露 invalidate 强制重绘')
-  assert.match(termSrc,/next\.onContextLost=\(\)=>scheduleRecover\(700\)/,'terminal 应在上下文丢失时触发超时自愈重建')
+  assert.match(termSrc,/next\.onContextLost=[\s\S]*?lostScene=true[\s\S]*?next\.dispose\(\)[\s\S]*?scheduleRecover\(0\)/,'失去上下文时释放旧实例并请求重建')
   assert.match(termSrc,/listen\(window,'focus'/, '窗口重新聚焦时应触发 wakeScene 强制重绘防清空透明')
   assert.match(termSrc,/scene\?\.invalidate\(\)/,'切回前台与窗口缩放时应强制失效 RenderState 重绘')
 })

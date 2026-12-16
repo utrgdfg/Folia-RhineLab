@@ -1,3 +1,6 @@
+import {localPlaylists,sources,readLibrary,playLibraryItem,replaceLibrary} from './library.mjs'
+import {TerminalSound} from './terminal-sound.mjs'
+import {VIDEO_START_TIME} from './startup/boot-motion'
 import {fillBands,fillPlaybackPulse} from './spectrum.mjs'
 import {ArchiveScene} from './scene/scene'
 import {ArchiveCatalog} from './scene/data'
@@ -81,14 +84,14 @@ const template=`
 <section class="lab" style="visibility:hidden" tabindex="-1" aria-label="莱茵生命音乐档案">
 <div class="rhine-scene" tabindex="0" aria-label="上下翻阅曲目，左右切换专辑，回车播放">
 <svg class="rhine-inspection-marks" preserveAspectRatio="none"><path class="rhine-inspection-lines"/><g/><circle class="rhine-inspection-point" r="1.8"/></svg>
-<div class="rhine-inspection-text">CONFIDENTIALITY<strong></strong></div></div>
+<div class="rhine-inspection-text">CONFIDENTIALITY<strong> : BUSINESS USE</strong></div></div>
 <div class="mood-veil" aria-hidden="true"></div>
 <div class="hud">
 <header class="top">
 <button id="brand" title="重播启动动画"><span id="brand-mark-slot" class="brand-mark-slot">${logo}</span><span class="brand-card">RHINE LAB<small>ACOUSTIC ARCHIVE</small></span><span class="brand-pv" aria-hidden="true"><strong>RHINE LAB</strong><small>SYNTHESIZE INFORMATION</small><em>ANALYSIS <b>OS</b></em></span></button>
 <div class="tools-wrap">
 <div class="tools" role="toolbar" aria-label="档案操作">
-<button id="find" class="tool-btn" title="检索播放队列或全网搜歌 (/)">${ico.search}<span class="tool-copy"><em class="pv-kicker">INDEX</em><span>检索</span></span><kbd>/</kbd></button>
+<button id="find" class="tool-btn" title="检索队列、浏览曲库或全网搜歌 (/)">${ico.search}<span class="tool-copy"><em class="pv-kicker">INDEX</em><span>检索</span></span><kbd>/</kbd></button>
 <span class="tool-sep pv-only-tool" aria-hidden="true"></span>
 <button id="pv-lyric-btn" class="tool-btn pv-only-tool" title="展开同步歌词">${ico.stage}<span class="tool-copy"><em class="pv-kicker">LYRICS</em><span>歌词</span></span></button>
 <span class="tool-sep" aria-hidden="true"></span>
@@ -117,6 +120,20 @@ const template=`
 </div>
 </div>
 <div class="pref-group">
+<div class="pref-head"><span>PV 待机封面</span><small>IDLE COVERS</small></div>
+<div class="pref-seg cols-2" role="group" aria-label="PV 待机封面">
+<button type="button" data-pref="keepIdleCovers" data-value="off">自动隐藏</button>
+<button type="button" data-pref="keepIdleCovers" data-value="on">保留封面</button>
+</div>
+</div>
+<div class="pref-group">
+<div class="pref-head"><span>PV 抽取镜头</span><small>FILE ACCESS</small></div>
+<div class="pref-seg cols-2" role="group" aria-label="PV 抽取镜头">
+<button type="button" data-pref="extraction" data-value="profile">分区档案</button>
+<button type="button" data-pref="extraction" data-value="optics">双环解密</button>
+</div>
+</div>
+<div class="pref-group">
 <div class="pref-head"><span>终端标志</span><small>TERMINAL MARK</small></div>
 <div class="pref-seg ${HAS_OFFICIAL_FAN_MARK?'cols-4':'cols-3'}" role="group" aria-label="终端标志">
 <button type="button" data-pref="logoPreset" data-value="default">默认</button>
@@ -140,6 +157,23 @@ ${HAS_OFFICIAL_FAN_MARK?'<button type="button" data-pref="logoPreset" data-value
 </div>
 </div>
 <p class="logo-notice" id="logo-notice" hidden></p>
+</div>
+<div class="pref-group">
+<div class="pref-head"><span>玻璃折射</span><small>GLASS</small></div>
+<div class="pref-seg cols-2" role="group" aria-label="玻璃折射">
+<button type="button" data-pref="glass" data-value="classic">经典磨砂</button>
+<button type="button" data-pref="glass" data-value="clear">晶莹通透</button>
+<button type="button" data-pref="glass" data-value="frost">浓霜冰雕</button>
+<button type="button" data-pref="glass" data-value="crystal">高折水晶</button>
+</div>
+</div>
+<div class="pref-group">
+<div class="pref-head"><span>交互音效</span><small id="sound-level"></small></div>
+<div class="pref-seg cols-2" role="group" aria-label="交互音效">
+<button type="button" data-pref="sound" data-value="off">关闭</button>
+<button type="button" data-pref="sound" data-value="on">开启</button>
+</div>
+<input type="range" id="sound-volume" aria-label="交互音量" min="0" max="100" step="1">
 </div>
 <div class="pref-group">
 <div class="pref-head"><span>边缘质感</span><small>ANTIALIASING</small></div>
@@ -205,6 +239,8 @@ ${HAS_OFFICIAL_FAN_MARK?'<button type="button" data-pref="logoPreset" data-value
 <div class="mood-chip" id="mood-chip" hidden><span class="mood-ico" id="mood-ico"></span><strong id="mood-name"></strong><small id="mood-meta"></small></div>
 <div class="actions"><button id="detail"><span>抽取档案</span>${ico.arrowUpRight}</button><button class="primary" id="play">${ico.play}<span>播放</span></button><button id="stage-quick" class="icon-btn" title="进入 Folia 全屏歌词舞台" aria-label="进入歌词舞台">${ico.stage}</button></div>
 </div></section>
+<div class="section-axis" aria-hidden="true"><i></i><small>INTERNAL DATABASE</small>
+<div class="section-badge"><strong id="section-code"></strong><span>MUSIC ARCHIVE</span></div></div>
 <section class="dossier" hidden>
 <div class="index"><b id="serial"></b><span id="phase">DECRYPTING</span></div>
 <h2 id="name"></h2><p id="by"></p>
@@ -251,6 +287,7 @@ ${HAS_OFFICIAL_FAN_MARK?'<button type="button" data-pref="logoPreset" data-value
 </div>
 </nav>
 <div class="pv-powered" aria-hidden="true">POWERED BY <b>RHINE LAB</b><i></i></div>
+<button type="button" id="skip-scan">跳过解密 ${ico.arrowRight}</button>
 <div class="pv-detail-left" hidden>
 <div class="pv-detail-no" id="pv-detail-no">NO.0001</div>
 <small>INTERNAL DATABASE</small>
@@ -284,6 +321,7 @@ ${HAS_OFFICIAL_FAN_MARK?'<button type="button" data-pref="logoPreset" data-value
 <aside class="drawer" data-open="false" inert>
 <div class="drawer-tabs" id="drawer-tabs" hidden>
 <button type="button" data-search-tab="queue" aria-pressed="true">当前队列</button>
+<button type="button" data-search-tab="library" aria-pressed="false">曲库与歌单</button>
 <button type="button" data-search-tab="omni" aria-pressed="false">全网发现</button>
 </div>
 <div class="omni-providers" id="omni-providers" hidden></div>
@@ -315,18 +353,33 @@ export async function start(root,f,signal,prefs){
   const listen=(el,event,fn)=>el.addEventListener(event,fn,{signal})
   const click=(id,fn)=>listen($('#'+id),'click',fn)
   const text=(s,value)=>{const el=$(s);if(el&&el.textContent!==value) el.textContent=value}
-  const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
+  const motionQuery=matchMedia('(prefers-reduced-motion: reduce)')
+  let reduced=motionQuery.matches
 
   const vault=new ArchiveVault(f.storage)
   await vault.load(prefs)
+  const sound=new TerminalSound(prefs,pb,reduced)
+  let scanPlayed=false,decryptPending=false
   if(signal.aborted) return
 
-  let frame=0,last=0,tick=0,ready=false,viewer,observer,scene,timeout,refreshTimer,hudTimer,omniTimer,omniAbort,omniReqId=0,launchTimer,artTimer
+  let frame=0,last=0,tick=0,ready=false,viewer,observer,scene,timeout,refreshTimer,hudTimer,omniTimer,omniAbort,omniReqId=0,artTimer
   let selected=0,snapshot={items:[],currentIndex:-1},detail=false,mode='',searchTab='queue',omniProvider=''
   let openPopover='',lines=[],line=-1,boot,bootStart=0,arrivalTime=-1,entryTarget=null,previousSong,nowIndex=-1,stageScale=1
   let currentDuration=0,seeking=false,seekRatio=0,aiTheme=null,eqState=null,eqDraft=null,volTimer=0,lastAutoEqKey=''
   let launchState=null,lastMoodCss='',wasGliding=false,glideUiDirty=false,leftForPlayer=false,wasHiddenBox=false,playerFlagTimer=0,returnFrame=0,recoverTimer=0,recovering=false,recoverCount=0,suspended=false,queueDirtyWhileSuspended=false
-  let store
+  let store,libraryRequest,playRequest
+  // The original framing is unobstructed until the user reaches for controls.
+  let activeUntil=0,cleanFrame=false
+  function showTools(){
+    activeUntil=performance.now()+2350
+    lab.classList.remove('study-clean','study-still')
+    if(cleanFrame){
+      cleanFrame=false
+      lab.classList.remove('film-frame')
+      scene?.setShowMusic(!lab.classList.contains('scanning'))
+    }
+  }
+  for(const event of ['pointermove','pointerdown','wheel','keydown','focusin'])listen(lab,event,showTools)
   try {store=f.internals?.stores?.playback} catch {}
   const raw=()=>store?.getState?.()??{}
   const catalog=new ArchiveCatalog(), envelope=new SpectrumEnvelope(), samples=new Float32Array(128)
@@ -353,13 +406,16 @@ export async function start(root,f,signal,prefs){
   }
   const clean=[]
   signal.addEventListener('abort',()=>{
-    clearTimeout(timeout);clearTimeout(refreshTimer);clearTimeout(hudTimer);clearTimeout(omniTimer);clearTimeout(volTimer);clearTimeout(launchTimer);clearTimeout(artTimer);clearTimeout(playerFlagTimer);clearTimeout(recoverTimer)
+    clearTimeout(timeout);clearTimeout(refreshTimer);clearTimeout(hudTimer);clearTimeout(omniTimer);clearTimeout(volTimer);clearTimeout(artTimer);clearTimeout(playerFlagTimer);clearTimeout(recoverTimer)
     cancelAnimationFrame(returnFrame)
     omniAbort?.abort();vault.dispose();cancelAnimationFrame(frame)
     observer?.disconnect()
     for(const off of clean) off?.()
     Object.values(rollers).forEach(r=>r.dispose())
     docDecrypt.clear()
+    sound.close()
+    cancelLibraryRead()
+    playRequest?.abort()
     viewer?.dispose();scan.dispose();scene?.dispose()
   },{once:true})
   const signals=await probeAudioSignals(f)
@@ -509,16 +565,24 @@ export async function start(root,f,signal,prefs){
   }
   function syncPrefButtons(){
     const values={
+      keepIdleCovers:prefs.keepIdleCovers===true?'on':'off',
+      extraction:prefs.extraction==='optics'?'optics':'profile',
       uiStyle:prefs.uiStyle==='card'?'card':'pv',
       logoPreset:['default','original','minimal','custom'].includes(prefs.logoPreset)?prefs.logoPreset:'default',
       typeface:prefs.typeface||'lab',
       quality:prefs.quality||'high',
+      glass:prefs.glass||'classic',
+      sound:prefs.sound?'on':'off',
       aaStyle:prefs.aaStyle==='soft'?'soft':'crisp',
       entrance:prefs.entrance||'sea',
       rhythm:prefs.rhythm||'wave',
       ambient:prefs.ambient===false?'off':'on',
       spineLyric:prefs.spineLyric===true?'on':'off',
     }
+    const slider=$('#sound-volume')
+    slider.value=Math.round((prefs.soundVolume??.35)*100)
+    slider.disabled=reduced||!prefs.sound
+    text('#sound-level',reduced?'已遵循减弱动效':slider.value+'%')
     for(const btn of $$('[data-pref]')){
       const active=values[btn.dataset.pref]===btn.dataset.value
       btn.setAttribute('aria-pressed',String(active))
@@ -526,8 +590,17 @@ export async function start(root,f,signal,prefs){
   }
   function applyMotion(){
     const ambient=prefs.ambient!==false
-    scene?.setMotion(reduced?reducedMotion():{...fullMotion(),idleWave:ambient,pointerParallax:ambient})
+    const motion=reduced?reducedMotion():{...fullMotion(),idleWave:ambient,pointerParallax:ambient}
+    scene?.setMotion(motion)
+    viewer?.setMotion(motion)
   }
+  listen(motionQuery,'change',event=>{
+    reduced=sound.reduced=event.matches
+    sound.sync()
+    applyMotion()
+    syncPrefButtons()
+    if(reduced&&boot)skip(false)
+  })
 
   // ---- Classic Rhine Blue Accent & Per-Song Vault ----
   function readHostTheme(){
@@ -735,6 +808,8 @@ export async function start(root,f,signal,prefs){
     const changed=index!==prevSelected
     selected=index
     scene?.select(index,nav)
+    if(ready && changed && nav && !boot && !suspended)sound.play('tick')
+    if(detail && changed)decryptPending=true
     if(boot){
       scene.snapToArchive()
       entryTarget=null
@@ -764,7 +839,7 @@ export async function start(root,f,signal,prefs){
     rollers.title.setText(t.title,animateRoll,rollDir)
     rollers.artist.setText(t.artist,animateRoll,rollDir)
     text('#pv-lane',colName)
-    rollers.pvNumber.setText('RL-'+n,animateRoll,rollDir)
+    rollers.pvNumber.setText('X-'+String(t.item.index+1).padStart(3,'0'),animateRoll,rollDir)
     rollers.pvTitle.setText(t.title,animateRoll,rollDir)
     rollers.pvArtist.setText(t.artist,animateRoll,rollDir)
     rollers.pvIdx.setText(String(t.item.index+1).padStart(2,'0'),animateRoll,rollDir)
@@ -774,6 +849,11 @@ export async function start(root,f,signal,prefs){
     $('#pv-col-prev').disabled=catalog.laneCount<=1
     $('#pv-col-next').disabled=catalog.laneCount<=1
     text('#pv-detail-no','NO.'+n)
+    const code='X'+n.replace(/^0(?=\d{3}$)/,'')
+    text('#section-code',code)
+    $('#section-code').style.fontSize=Math.min(5.38,21/code.length)+'cqw'
+    $('#name').title=t.title||''
+    $('#by').title=t.artist||''
     const tickEls=$$('#pv-ticks i')
     const activeTick=colFiles.length<=1?0:Math.round((colPos/(colFiles.length-1))*(tickEls.length-1))
     tickEls.forEach((el,ti)=>el.classList.toggle('is-active',ti===activeTick))
@@ -815,15 +895,23 @@ export async function start(root,f,signal,prefs){
   function expand(show){
     if(show)setPopover('')
     detail=!!(show&&track())
+    decryptPending=detail
+    if(detail)sound.play('extract')
     const has=!!track()
     $('.selected').hidden=!has||detail
     $('.pv-focus').hidden=!has||detail
+    $('.pv-focus').inert=detail
     $('.pv-counter').hidden=!has||detail
     $('.pv-nav').hidden=!has||detail
     $('.pv-detail-left').hidden=!has||!detail
     const dossierEl=$('.dossier')
-    dossierEl.hidden=!detail
+    const filing=!detail && has && !reduced && ready && scene?.profileActive && !dossierEl.hidden && !dossierEl.inert
+    dossierEl.hidden=!detail&&!filing
+    lab.classList.toggle('filing',!!filing)
     lab.classList.toggle('detail',detail)
+    if(!detail&&!filing)lab.classList.remove('profile')
+    lab.classList.toggle('scanning',!!(detail&&ready&&!reduced&&prefs.uiStyle==='pv'))
+    dossierEl.inert=!!filing||lab.classList.contains('scanning')
     scene?.setMode(detail?'detail':'archive')
     updateLyricPlacement()
     $('#study').disabled=!ready
@@ -837,52 +925,73 @@ export async function start(root,f,signal,prefs){
         text('#phase','ARCHIVE　/　就绪')
       }
     }else{
-      dossierEl.style.opacity=''
+      if(!filing)dossierEl.style.opacity=''
       scan.clear()
       docDecrypt.clear()
     }
     host.focus({preventScroll:true})
+    if(detail)activeUntil=0
   }
-  function refresh(){
-    if(signal.aborted)return
-    clearTimeout(refreshTimer)
-    const before=track()
-    try {snapshot=readQueue(pb,f.omni,raw())}catch{
-      if(!catalog.collections.length)catalog.update(collections([]))
-      refreshTimer=setTimeout(refresh,500);return
-    }
-    const lists=collections(snapshot.items)
+  function displaySnapshot(next,keep=false){
+    const before=keep?track():null
+    playRequest?.abort()
+    snapshot=next
+    const library=next.kind==='library'
+    const lists=collections(next.items)
+    if(library)for(const list of lists)list.name=next.name
+    text('[data-search-tab=queue]',library?'当前歌单':'当前队列')
     if(scene)scene.setCollections(lists)
     else catalog.update(lists)
-    nowIndex=snapshot.currentIndex
-    const kept=before&&snapshot.items[before.item.index]
+    nowIndex=library?libraryPosition(next,pb.getState().song):next.currentIndex
+    const kept=before&&next.items[before.item.index]
     choose(kept && key(kept.song)===key(before.item.song)?before.item.index:Math.max(0,nowIndex))
+    tick=0
+    updateLyricPlacement()
     if(mode==='search'&&searchTab==='queue')searchQueue()
+  }
+  function refresh(returnToQueue=false){
+    if(signal.aborted||suspended||(!returnToQueue&&snapshot.kind==='library'))return
+    clearTimeout(refreshTimer)
+    let next
+    try {next=readQueue(pb,f.omni,raw())}catch{
+      if(!catalog.collections.length)catalog.update(collections([]))
+      refreshTimer=setTimeout(()=>refresh(returnToQueue),500);return
+    }
+    displaySnapshot(next,snapshot.kind!=='library')
+  }
+  async function dispatchPlay(view,item){
+    if(view!==snapshot||suspended||signal.aborted)return false
+    if(view.kind!=='library')return playItem(f,view,item)
+    playRequest?.abort()
+    const ctrl=playRequest=new AbortController()
+    try{return await playLibraryItem(f,view,item,ctrl.signal)}
+    catch{return false}
+    finally{if(playRequest===ctrl)playRequest=null}
   }
   const play=action(async()=>{
     const item=track()?.item
     if(!item)return
     if(snapshot.kind==='stage')return message('外部 Stage 播放期间暂不支持队列点播')
-    if(!await playItem(f,snapshot,item)&&!signal.aborted){
+    if(!await dispatchPlay(snapshot,item)&&!signal.aborted&&!suspended){
       message('暂时无法点播，请检查队列或当前播放模式');refresh()
     }
   })
   function finishLaunchCleanup(){
-    clearTimeout(launchTimer)
     launchState=null
+    $('.hud').inert=false
     delete lab.dataset.launching
     launchVeil.hidden=true
     launchGlow.style.opacity='0'
     launchCaption.dataset.visible='false'
     scene?.resetLaunchTransition()
+    if(!suspended&&!signal.aborted)showTools()
     updateLyricPlacement()
   }
   function cancelLaunch(){
     if(!launchState||launchState.dispatched)return
     launchState.cancelling=true
     launchCaption.dataset.visible='false'
-    launchGlow.style.opacity='0'
-    scene?.cancelLaunchTransition()
+    scene?.settleLaunchTransition()
   }
   const launchPlay=action(async()=>{
     if(boot||viewer?.isOpen||launchState)return
@@ -905,7 +1014,10 @@ export async function start(root,f,signal,prefs){
     launchCaption.dataset.visible='false'
     launchVeil.hidden=false
     lab.dataset.launching='true'
+    $('.hud').inert=true
+    host.focus({preventScroll:true})
     updateLyricPlacement()
+    sound.play('launch')
     scene.startLaunchTransition(detail)
   })
 
@@ -943,19 +1055,133 @@ export async function start(root,f,signal,prefs){
     omniAbort=null
     omniReqId++
   }
+  function cancelLibraryRead(){
+    libraryRequest?.abort()
+    libraryRequest=null
+  }
+  function libraryNote(container,value){
+    const el=document.createElement('p')
+    el.className='library-note'
+    el.textContent=value
+    container.append(el)
+  }
+  function libraryButton(container,title,tag,handler,active=false){
+    const button=document.createElement('button')
+    button.type='button'
+    button.className='library-entry'
+    button.classList.toggle('active',active)
+    const name=document.createElement('span'),label=document.createElement('small')
+    name.textContent=title
+    label.textContent=tag
+    button.append(name,label)
+    button.onclick=handler
+    container.append(button)
+    return button
+  }
+  function openLibrary(){
+    cancelLibraryRead()
+    const ctrl=libraryRequest=new AbortController()
+    const token=ctrl.signal
+    const preview=snapshot.kind==='library'
+    results.replaceChildren()
+    libraryButton(results,'当前播放队列',preview?'返回队列 ↗':'浏览中',()=>{
+      if(preview){expand(false);refresh(true)}
+      showDrawer('')
+    },!preview)
+    const status=document.createElement('div')
+    status.setAttribute('role','status')
+    if(preview){
+      libraryNote(results,'正在浏览 · '+snapshot.name+'　/　'+snapshot.items.length+' 首')
+      if(pb.replaceQueue && snapshot.items.length<=5000){
+        const button=libraryButton(results,'用这张歌单替换队列','保留当前播放',()=>{
+          const head=pb.getQueue({limit:1})
+          if(head.kind!=='queue'){status.textContent='请先退出电台或外部播放模式';return}
+          button.hidden=true
+          status.textContent='将用 '+snapshot.items.length+' 首替换当前 '+head.length+' 首。原歌单不变。'
+          const confirm=libraryButton(status,'确认替换','Folia 可撤销',async()=>{
+            if(confirm.disabled||token.aborted)return
+            confirm.disabled=true
+            try{
+              await replaceLibrary(f,snapshot,head.version,token)
+              if(token.aborted)return
+              expand(false);refresh(true);showDrawer('');message('已切换播放队列')
+            }catch(e){
+              if(token.aborted)return
+              status.textContent=e.message||'替换未完成，请检查队列权限'
+              button.hidden=false
+            }
+          })
+          libraryButton(status,'取消','保持原队列',()=>openLibrary())
+        })
+      }
+    }
+    status.className='library-status'
+    results.append(status)
+    libraryNote(results,'选择歌单只切换档案视图。点播本地曲目时会将缺少的单曲追加到队列。')
+    const chooseSource=async source=>{
+      if(token.aborted)return
+      cancelLibraryRead()
+      const load=libraryRequest=new AbortController()
+      results.replaceChildren()
+      libraryNote(results,'正在读取 · '+source.name)
+      libraryButton(results,'取消','返回曲库',openLibrary)
+      try{
+        const next=await readLibrary(f,source,load.signal)
+        if(load.signal.aborted)return
+        expand(false)
+        displaySnapshot(next)
+        showDrawer('')
+        message('正在浏览 · '+source.name+'　/　'+next.items.length+' 首',2200)
+      }catch(e){
+        if(load.signal.aborted)return
+        results.replaceChildren()
+        libraryNote(results,e.message?.startsWith('暂无')?e.message:'歌单暂不可用，请检查音源或登录状态。当前队列未变。')
+        libraryButton(results,'返回曲库','↗',openLibrary)
+        libraryButton(results,'当前播放队列','↗',()=>{refresh(true);showDrawer('')})
+      }
+    }
+    const group=async(title,request,empty)=>{
+      const section=document.createElement('section')
+      section.className='library-group'
+      results.append(section)
+      libraryNote(section,title)
+      const loading=document.createElement('small')
+      loading.textContent='正在读取…'
+      section.append(loading)
+      try{
+        const list=await request
+        if(token.aborted)return
+        if(!list.length){loading.textContent=empty;return}
+        loading.remove()
+        for(const source of list){
+          const tag=source.kind==='daily'?'DAILY':source.kind==='user'?'ONLINE':(source.entryCount??'—')+' 首'
+          const active=preview && source.kind===snapshot.source.kind &&
+            (source.id??source.collection?.id)===(snapshot.source.id??snapshot.source.collection?.id)
+          libraryButton(section,source.name,tag,()=>chooseSource(source),active)
+        }
+      }catch{if(!token.aborted)loading.textContent=empty}
+    }
+    void group('FOLIA　/　本地与聚合歌单',localPlaylists(token).then(lists=>lists.map(p=>({...p,kind:'local'}))),'暂无可读取的 Folia 歌单')
+    void group('OMNI　/　账号歌单与推荐',sources(f,token),'请在 Folia 登录支持歌单的音源')
+  }
   function setSearchTab(tab){
     cancelOmniSearch()
+    cancelLibraryRead()
+    input.hidden=tab==='library'
+    text('#caption',tab==='library'?'曲库与歌单':'')
     searchTab=tab
     for(const b of $$('#drawer-tabs button')) b.setAttribute('aria-pressed',String(b.dataset.searchTab===tab))
     const hasProviders=tab==='omni'?refreshOmniProviders():false
     $('#omni-providers').hidden=!(tab==='omni'&&hasProviders)
-    input.placeholder=tab==='omni'?'全网发现：输入歌名或歌手，即搜即播':'检索队列中的歌曲 / 歌手 / 专辑'
+    input.placeholder=tab==='omni'?'全网发现：输入歌名或歌手，即搜即播':'检索当前档案 / 歌手 / 专辑'
+    if(tab==='library'){openLibrary();return}
     if(tab==='queue') searchQueue()
     else searchOmni()
     input.focus()
   }
   function showDrawer(kind){
     cancelOmniSearch()
+    cancelLibraryRead()
     if(kind)setPopover('')
     mode=kind
     const open=!!kind
@@ -967,7 +1193,8 @@ export async function start(root,f,signal,prefs){
     else delete lab.dataset.drawer
     input.hidden=kind!=='search'
     const hasOmni=!!f.omni?.searchSongs
-    $('#drawer-tabs').hidden=!(kind==='search'&&hasOmni)
+    $('#drawer-tabs').hidden=kind!=='search'
+    $('[data-search-tab=omni]').hidden=!hasOmni
     $('#omni-providers').hidden=true
     text('#caption',kind==='lyrics'?'同步歌词':'')
     results.replaceChildren()
@@ -1089,6 +1316,16 @@ export async function start(root,f,signal,prefs){
             const ok=pb.enqueue(s)
             message(ok?('已加入队列 · '+s.title):'无法加入队列')
           })
+          const cover=songCover(s)
+          if(cover){
+            const image=new Image()
+            image.alt=''
+            image.loading='lazy'
+            image.referrerPolicy='no-referrer'
+            image.onerror=()=>image.remove()
+            image.src=cover
+            wrapEl.append(image)
+          }
           wrapEl.append(info,addBtn)
           results.append(wrapEl)
         }
@@ -1158,6 +1395,7 @@ export async function start(root,f,signal,prefs){
   // ---- Volume, Loop Mode & Interactive Progress Scrubbing ----
   function syncVolumeUI(v){
     const st=v||pb.getVolume?.()||{volume:1,muted:false}
+    sound.sync(st)
     const pct=Math.round(Math.max(0,Math.min(1,st.volume??1))*100)
     if(root.activeElement!==volInput) volInput.value=String(pct)
     muteBtn.classList.toggle('is-muted',!!st.muted||pct===0)
@@ -1176,17 +1414,28 @@ export async function start(root,f,signal,prefs){
     barHit.setAttribute('aria-valuenow',String(Math.round(p)))
   }
 
+  function libraryPosition(view,song){
+    const index=view.positions.get(key(song))
+    if(index!=null||song?.source!=='local')return index??-1
+    const current=pb.getQueue({limit:1}).currentIndex
+    const id=raw().playQueue?.[current]?.localRef?.songId
+    return id?view.positions.get('file:'+id)??-1:-1
+  }
   let lastLyricIndex=-1
-  function sync(){
+  function sync(refreshLyrics=false){
     const s=pb.getState(),current=key(s.song),changed=previousSong!==current
     if(changed){
       previousSong=current
-      nowIndex=pb.getQueue({limit:1}).currentIndex
+      nowIndex=snapshot.kind==='library'?libraryPosition(snapshot,s.song):pb.getQueue({limit:1}).currentIndex
       if(nowIndex>=0 && nowIndex<snapshot.items.length)choose(nowIndex)
-      lines=f.lyrics.getLines()
-      line=-1
       readHostTheme()
       applySavedSongEq(playingKey())
+    }
+    // A lyrics.loaded notification can arrive while the tab is suspended.
+    // Refresh only the lyrics on resume, without reapplying EQ or selection.
+    if(changed||refreshLyrics){
+      lines=f.lyrics.getLines()
+      line=-1
     }
     const playing=s.state==='playing'
     currentDuration=s.duration||0
@@ -1202,7 +1451,7 @@ export async function start(root,f,signal,prefs){
     likeBtn.classList.toggle('is-liked',!!s.liked)
     likeBtn.disabled=!s.canLike
     if(!seeking) setBarVisual(currentDuration?s.position/currentDuration:0)
-    displayLyrics(signals.lyricTime?.()??s.position,changed||lastLyricIndex!==nowIndex)
+    displayLyrics(signals.lyricTime?.()??s.position,changed||refreshLyrics||lastLyricIndex!==nowIndex)
     lastLyricIndex=nowIndex
     return playing
   }
@@ -1213,7 +1462,17 @@ export async function start(root,f,signal,prefs){
   readHostTheme()
   readEq()
 
+  clean.push(f.events.on('account.changed',event=>{
+    const session=snapshot.source?.session
+    if(event?.providerId && session && event.providerId!==session.provider)return
+    if(libraryRequest)showDrawer('')
+    if(!session)return
+    playRequest?.abort()
+    if(suspended)queueDirtyWhileSuspended=true
+    else refresh(true)
+  }))
   clean.push(f.events.on('playback.queueChanged',e=>{
+    if(snapshot.kind==='library'){tick=0;return}
     if(suspended){
       if(!e.version || e.version!==snapshot.version) queueDirtyWhileSuspended=true
       else nowIndex=e.currentIndex
@@ -1243,6 +1502,11 @@ export async function start(root,f,signal,prefs){
   // ---- Interactive Controls Wiring ----
   click('play',launchPlay);click('listen',launchPlay);click('detail',()=>expand(true));click('collapse',()=>expand(false))
   click('pv-access',()=>expand(true));click('pv-play',launchPlay)
+  click('skip-scan',()=>{
+    if(!detail || !ready || launchState)return
+    scene.finishDecryption()
+    host.focus({preventScroll:true})
+  })
   click('pv-up',()=>navigate('row',-1));click('pv-down',()=>navigate('row',1))
   click('pv-col-prev',()=>navigate('lane',-1));click('pv-col-next',()=>navigate('lane',1))
   click('up',()=>navigate('row',-1));click('down',()=>navigate('row',1))
@@ -1267,7 +1531,10 @@ export async function start(root,f,signal,prefs){
   }
   const openPlayerStage=action(()=>{markLeftForPlayer();f.ui.navigate('player')})
   click('stage-btn',openPlayerStage);click('stage-quick',openPlayerStage);click('dossier-stage',openPlayerStage)
-  click('now',()=>{if(nowIndex>=0&&nowIndex<snapshot.items.length)choose(nowIndex)})
+  click('now',()=>{
+    if(snapshot.kind==='library' && nowIndex<0)refresh(true)
+    if(nowIndex>=0&&nowIndex<snapshot.items.length)choose(nowIndex)
+  })
   click('find',()=>showDrawer('search'));click('lyric',()=>showDrawer('lyrics'));click('pv-lyric-btn',()=>showDrawer('lyrics'))
   click('dismiss',()=>showDrawer(''));listen(backdrop,'click',()=>showDrawer(''))
   listen(input,'input',()=>searchTab==='omni'?searchOmni():searchQueue())
@@ -1422,19 +1689,40 @@ export async function start(root,f,signal,prefs){
     setPopover('')
     if(ready) intro()
   })
+  listen($('#sound-volume'),'input',e=>{
+    prefs.soundVolume=Number(e.target.value)/100
+    sound.sync()
+    text('#sound-level',e.target.value+'%')
+    vault.savePrefs(prefs)
+  })
+  listen($('#sound-volume'),'change',()=>sound.play('tick'))
   listen(settingsPanel,'click',e=>{
     const btn=e.target.closest('[data-pref]')
     if(!btn)return
     const {pref,value}=btn.dataset
     if(pref==='uiStyle'){
       prefs.uiStyle=value==='card'?'card':'pv'
+      scene?.setFilmLayout(prefs.uiStyle==='pv')
       lab.dataset.ui=prefs.uiStyle
       if(detail) requestAnimationFrame(()=>docDecrypt.refresh())
+    }else if(pref==='keepIdleCovers'){
+      prefs.keepIdleCovers=value==='on'
+    }else if(pref==='extraction'){
+      prefs.extraction=value
+      scene?.setProfile(value==='profile')
     }else if(pref==='logoPreset'){
       prefs.logoPreset=value
       applyLogoUI()
     }else if(pref==='typeface'){
       lab.dataset.font=prefs.typeface=value
+    }else if(pref==='sound'){
+      prefs.sound=value==='on'
+      if(prefs.sound)sound.play('decrypt')
+      else sound.close()
+    }else if(pref==='glass'){
+      prefs.glass=value
+      scene?.setGlass(value)
+      sound.play('tick')
     }else if(pref==='quality'){
       prefs.quality=value
       scene?.setQuality(qualityPresets[prefs.quality]);viewer?.setQuality(qualityPresets[prefs.quality])
@@ -1461,11 +1749,13 @@ export async function start(root,f,signal,prefs){
     vault.savePrefs(prefs)
     syncPrefButtons()
   })
+  let lastViewerRecovery=-Infinity, lostScene=false
   const openStudy=action(()=>{
     if(!ready||!track()||launchState||boot)return
+    if(viewer?.needsReplacement){viewer.dispose();viewer=null}
     setPopover('')
     scene.finishDecryption()
-    viewer??=new ModelViewer(lab,()=>host.focus())
+    viewer??=new ModelViewer(lab,()=>host.focus(),name=>sound.play(name))
     viewer.setQuality(qualityPresets[prefs.quality]);viewer.setAntialiasStyle(prefs.aaStyle==='soft'?'soft':'crisp');viewer.setTheme(+prefs.dark)
     viewer.setAccentColor(getComputedStyle(lab).getPropertyValue('--accent').trim())
     viewer.open(no(track().item.index),track().title,()=>scene.createAssemblyModel(),reduced)
@@ -1475,7 +1765,7 @@ export async function start(root,f,signal,prefs){
   const opening=$('.opening'),openingBg=$('.opening-bg svg'),stage=$('.rhine-startup-stage')
   function focusPlayingTrack(){
     try{
-      const curIdx=pb.getQueue({limit:1})?.currentIndex
+      const curIdx=snapshot.kind==='library'?nowIndex:pb.getQueue({limit:1})?.currentIndex
       if(typeof curIdx==='number' && curIdx>=0 && curIdx<snapshot.items.length) nowIndex=curIdx
     }catch{}
     const targetIdx=nowIndex>=0 && nowIndex<snapshot.items.length ? nowIndex : selected
@@ -1526,10 +1816,11 @@ export async function start(root,f,signal,prefs){
     if(returningFromHidden){
       leftForPlayer=false
       clearTimeout(playerFlagTimer)
-      if(scene?.isContextLost){
+      if(lostScene||scene?.isContextLost){
         scheduleRecover(0)
         return
       }
+      scene?.checkAfterReturn()
     }
     scene?.resize();scene?.invalidate();viewer?.resize()
     if(detail) docDecrypt.refresh()
@@ -1548,6 +1839,7 @@ export async function start(root,f,signal,prefs){
     clearTimeout(hudTimer)
     if(launchState) finishLaunchCleanup()
     setPopover('');showDrawer('');expand(false);opening.hidden=false;stage.innerHTML=openingMarkup
+    scanPlayed=false
     boot=new BootSequence(stage,currentLogoConfig());bootStart=performance.now()/1000
     const t=track()
     if(t){
@@ -1600,6 +1892,29 @@ export async function start(root,f,signal,prefs){
   let playing=false
   let lastAudioCheck=0
   const vizSmooth=new Float32Array(8)
+  function readMusic(t,dt,active){
+    if(active){
+      const fft=signals.spectrum?.()
+      const bands=signals.bands?.()
+      const measured=bands && Number.isFinite(bands.bass) && Number.isFinite(bands.mid) && Number.isFinite(bands.treble)
+      if(fft?.length)fillBands(fft,samples)
+      else if(measured){
+        samples.fill(bands.bass,0,8)
+        samples.fill(bands.mid,8,32)
+        samples.fill(bands.treble,32,64)
+      }else fillPlaybackPulse(t,samples)
+      if(measured && (!fft?.length || bands.bass || bands.mid || bands.treble)){
+        envelope.ingestBands(bands.bass,bands.mid,bands.treble,t)
+      }else envelope.ingest(samples,t)
+    }
+    return envelope.update(dt,t,active)
+  }
+  function moveSection(cue){
+    lab.style.setProperty('--section-axis',String(cue.axis))
+    lab.style.setProperty('--section-travel',String(1-cue.badge))
+    lab.style.setProperty('--section-index',String(cue.index))
+    lab.style.setProperty('--focus-out',String(cue.focus))
+  }
   function animate(ms){
     if(signal.aborted||document.hidden||suspended)return
     if(host.clientWidth<=0||host.clientHeight<=0){
@@ -1612,12 +1927,17 @@ export async function start(root,f,signal,prefs){
     try{
       if(boot){
         const elapsed=t-bootStart
+        if(!scanPlayed && elapsed+VIDEO_START_TIME>=19.48){
+          scanPlayed=true
+          if(elapsed+VIDEO_START_TIME<22.76)sound.play('scan')
+        }
         if(arrivalTime<0){
           // Gently paint at most 2 finished cover thumbnails per frame (<0.4ms) behind the opening veil.
           scene.stepPreload(2)
         }
         if(arrivalTime<0&&elapsed>=BOOT_DURATION){
           arrivalTime=0
+          sound.play('arrive')
           scene.flushSpines()
           if(track()&&prefs.entrance==='click')entryTarget=scene.stageUpperRightClick()
           if(track()&&prefs.entrance==='sea')scene.startArrivalWave()
@@ -1632,44 +1952,74 @@ export async function start(root,f,signal,prefs){
         // Only render the underlying 3D archive once the opaque opening veil actually begins dissolving.
         if(arrivalTime>=0) scene.update(t)
       }else if(viewer?.isOpen){
-        const active=playing&&!reduced&&prefs.rhythm!=='off'
-        if(active){
-          const fft=signals.spectrum?.()
-          if(fft?.length) fillBands(fft,samples)
-          else fillPlaybackPulse(t,samples)
-          envelope.ingest(samples,t)
+        if(viewer.needsReplacement){
+          const retry=viewer.canReopen && ms-lastViewerRecovery>5000 && detail && track()
+          viewer.dispose();viewer=null
+          if(retry){
+            lastViewerRecovery=ms
+            void openStudy()
+          }else{
+            host.focus({preventScroll:true})
+            message('三维查看器已关闭，可重新打开')
+          }
+          frame=requestAnimationFrame(animate)
+          return
         }
-        const bands=envelope.update(dt,t,active)
-        viewer.setPlaybackState(playing,Math.min(1,bands.low*.72+bands.mid*.45))
+        const active=playing&&!reduced&&prefs.rhythm!=='off'
+        const bands=readMusic(t,dt,active)
+        lab.classList.toggle('study-clean',!reduced && ms>activeUntil && !root.activeElement?.matches?.('button:focus-visible'))
+        viewer.setPlaybackState(active,bands)
         viewer.update(t)
       }else if(ready){
-        if(scene?.isContextLost){
+        if(lostScene||scene?.isContextLost){
           scheduleRecover(0)
           frame=requestAnimationFrame(animate)
           return
         }
         const active=playing&&!reduced&&prefs.rhythm!=='off'
-        let liveFft=null
-        if(active){
-          liveFft=signals.spectrum?.()
-          if(liveFft?.length) fillBands(liveFft,samples)
-          else fillPlaybackPulse(t,samples)
-          envelope.ingest(samples,t)
-        }
-        const bands=envelope.update(dt,t,active)
+        const bands=readMusic(t,dt,active)
         if(t-lastAudioCheck>.5){
           lastAudioCheck=t
           host.dataset.spectrum=String(Math.round(bands.activity*100))
         }
         // Subtle live 8-bar oscilloscope in transport bar
         for(let i=0;i<8;i++){
-          const target=playing?(liveFft?.length?Math.min(1,(samples[i*6]||0)*1.35+.12):(.18+.36*(.5+.5*Math.sin(t*4.2+i*.9))*(.7+.3*Math.sin(t*1.9+i*.4)))):0.12
+          const target=active?Math.min(1,(samples[i*6]||0)*1.35+.12):.12
           vizSmooth[i]+=(target-vizSmooth[i])*(1-Math.exp(-dt*14))
           eqVizBars[i].style.transform=`scaleY(${Math.max(.12,vizSmooth[i]).toFixed(3)})`
         }
         const moodScale=intensityInfo(aiTheme?.animationIntensity).rhythmScale
         scene.setPlayfield(active,bands,moodScale,0,null,true)
+        const scanning=lab.classList.contains('scanning')
+        const film=prefs.uiStyle==='pv' && !reduced && !openPopover && !mode && !!track() &&
+          !launchState && (!detail || scanning) && ms>activeUntil &&
+          !root.activeElement?.matches?.('button:focus-visible')
+        if(cleanFrame!==film){
+          cleanFrame=film
+          lab.classList.toggle('film-frame',film)
+        }
+        const showPrint=!scanning&&(!scene.profileReturning||scene.profileCue.focus>.01)
+        const keepArt=film&&!detail&&prefs.keepIdleCovers===true
+        scene.setShowMusic(showPrint&&!film,showPrint&&(!film||keepArt))
         scene.update(t)
+        const returning=!detail && scene.profileReturning
+        if(returning){
+          const cue=scene.profileCue
+          moveSection(cue)
+          if(!$('.dossier').hidden){
+            lab.style.setProperty('--profile-plane',scene.profileTransform)
+            const sheet=$('.dossier')
+            sheet.style.opacity=String(Math.min(Number(sheet.style.opacity||1),cue.readout))
+          }
+          if(cue.readout===0){
+            $('.dossier').hidden=true
+            lab.classList.remove('profile')
+          }
+        }else if(!detail && lab.classList.contains('filing')){
+          $('.dossier').hidden=true
+          lab.classList.remove('profile','study-still')
+        }
+        lab.classList.toggle('filing',returning)
         const nowGliding=scene.isGliding
         if(wasGliding && !nowGliding && glideUiDirty){
           glideUiDirty=false
@@ -1691,41 +2041,63 @@ export async function start(root,f,signal,prefs){
             finishLaunchCleanup()
           }else{
             launchGlow.style.opacity=String(lp.veil)
-            launchCaption.dataset.visible=String(!lp.cancelling && lp.progress>.1 && lp.progress<.96)
+            launchCaption.dataset.visible=String(lp.progress>.38 && !launchState.cancelling)
+            if(detail){
+              const cue=scene.profileCue
+              if(scene.profileActive){
+                lab.style.setProperty('--profile-plane',scene.profileTransform)
+                moveSection(cue)
+              }
+              $('.dossier').style.opacity=String(scene.profileActive ? cue.readout : Math.max(0,1-lp.progress*4))
+            }
             if(lp.done && !launchState.dispatched){
               launchState.dispatched=true
               const pending=launchState
-              void playItem(f,pending.snapshot,pending.item).then(ok=>{
-                if(signal.aborted)return
-                if(!ok){
-                  finishLaunchCleanup()
+              void dispatchPlay(pending.snapshot,pending.item).catch(()=>false).then(ok=>{
+                if(signal.aborted||suspended||launchState!==pending)return
+                if(ok)markLeftForPlayer()
+                else{
                   message('暂时无法点播，请检查队列或当前播放模式')
                   refresh()
-                }else{
-                  markLeftForPlayer()
-                  // Reset the disassembled cassette after Folia switches to the fullscreen player so returning is pristine.
-                  launchTimer=setTimeout(()=>{
-                    if(!signal.aborted) finishLaunchCleanup()
-                  },480)
                 }
-              }).catch(()=>{
-                if(!signal.aborted) finishLaunchCleanup()
+                // Folia may keep this tab visible. Close the layers on the
+                // same camera path instead of cutting back after a timer.
+                scene?.settleLaunchTransition()
               })
             }
           }
         }
         if(detail && !launchState){
           const d=scene.decryptionFrame
-          scan.render(d,(x,y)=>scene.projectCard(x,y),false,!reduced)
+          if(decryptPending && d.clarity>.99){decryptPending=false;sound.play('decrypt')}
+          const profile=scene.profileActive
+          lab.classList.toggle('study-still',profile && ms>activeUntil && !openPopover && !mode &&
+            !reduced && !root.activeElement?.matches?.('button:focus-visible'))
+          lab.classList.toggle('profile',profile)
+          const focus=$('.pv-focus')
+          const pulling=profile && scene.profileCue.focus>0
+          if(focus.hidden===pulling)focus.hidden=!pulling
+          if(profile){
+            const cue=scene.profileCue
+            lab.style.setProperty('--profile-plane',scene.profileTransform)
+            moveSection(cue)
+          }
+          scan.render(d,(x,y)=>scene.projectCard(x,y),prefs.uiStyle==='pv',!reduced)
           docDecrypt.update(t,d,reduced)
           text('#phase',d.clarity>.99?'DECRYPTED　/　已解密':'DECRYPTING　/　'+Math.round(d.clarity*100)+'%')
-          $('.dossier').style.opacity=String(scene.detailVisibility)
+          const dossier=$('.dossier'), waiting=scene.detailVisibility<.1
+          if(dossier.inert!==waiting)dossier.inert=waiting
+          lab.classList.toggle('scanning',waiting)
+          dossier.style.opacity=String(scene.detailVisibility)
         }
       }
     }catch(error){
       if(boot)skip(false)
       ready=false;viewer?.dispose();viewer=null;scene?.dispose();scene=null
+      if(launchState)finishLaunchCleanup()
       $('#study').disabled=true;$('#pv-study').disabled=true
+      lab.classList.remove('scanning','profile','filing')
+      $('.dossier').inert=false
       if(detail){docDecrypt.clear();$('.dossier').style.opacity='1';text('#phase','ARCHIVE　/　就绪')}
       message('三维渲染异常，仍可检索和点歌',0);f.log.error('RhineLab',String(error))
     }
@@ -1734,27 +2106,36 @@ export async function start(root,f,signal,prefs){
   async function mountScene(isRecovery){
     const next=new ArchiveScene(host,undefined,false,'baseline',catalog)
     scene=next
+    lostScene=false
     applyMotion()
     next.setTheme(prefs.dark,true);theme()
     applyLogoUI()
     next.onSelect=(i,cell)=>choose(i,cell?{cell}:undefined)
     next.onNavigate=navigate
     next.onPlay=(i,cell)=>{choose(i,{cell});launchPlay()}
-    next.onContextLost=()=>scheduleRecover(700)
-    next.onContextRestored=()=>{
-      clearTimeout(recoverTimer)
-      recoverCount=0
-      next.invalidate()
-      if(!signal.aborted&&!document.hidden){
-        cancelAnimationFrame(frame)
-        frame=requestAnimationFrame(animate)
-      }
+    next.onContextLost=()=>{
+      if(scene!==next||signal.aborted)return
+      // Release old Three.js objects while their own context is lost.
+      // Reusing them after restore can delete handles in a different context.
+      if(boot)skip(false)
+      if(launchState)finishLaunchCleanup()
+      ready=false
+      lostScene=true
+      scene=null
+      next.dispose()
+      scheduleRecover(0)
+    }
+    next.onBlankReturn=()=>{
+      if(scene===next&&!suspended&&!document.hidden) scheduleRecover(0,true)
     }
     next.setMode(detail?'detail':'archive')
     if(prefs.rhythm!=='off')next.setRhythmStyle(prefs.rhythm)
     choose(selected);playing=sync()
     await next.load()
     if(signal.aborted||scene!==next){next.dispose();return}
+    next.setFilmLayout(prefs.uiStyle==='pv')
+    next.setProfile(prefs.extraction!=='optics')
+    next.setGlass(prefs.glass||'classic')
     next.setQuality(qualityPresets[prefs.quality])
     next.setAntialiasStyle(prefs.aaStyle==='soft'?'soft':'crisp')
     if(!observer){observer=new ResizeObserver(resize);observer.observe(host)}
@@ -1777,14 +2158,14 @@ export async function start(root,f,signal,prefs){
       next.snapToArchive()
     }
   }
-  function scheduleRecover(delay=700){
-    if(signal.aborted||recovering||recoverCount>=3) return
+  function scheduleRecover(delay=700,blank=false){
+    if(signal.aborted||suspended||recovering||recoverCount>=3) return
     clearTimeout(recoverTimer)
-    recoverTimer=setTimeout(()=>void recoverScene(),delay)
+    recoverTimer=setTimeout(()=>void recoverScene(blank),delay)
   }
-  async function recoverScene(){
-    if(signal.aborted||recovering||recoverCount>=3) return
-    if(scene&&!scene.isContextLost){scene.invalidate();return}
+  async function recoverScene(blank){
+    if(signal.aborted||suspended||recovering||recoverCount>=3) return
+    if(scene&&!scene.isContextLost&&!blank){scene.invalidate();return}
     if(document.hidden||host.clientWidth<=0||host.clientHeight<=0){
       wasHiddenBox=true
       return
@@ -1796,7 +2177,7 @@ export async function start(root,f,signal,prefs){
       scene?.dispose()
       scene=null
       await mountScene(true)
-      if(!signal.aborted&&scene&&!scene.isContextLost){
+      if(!signal.aborted&&!suspended&&scene&&!scene.isContextLost){
         recoverCount=0
         cancelAnimationFrame(frame)
         frame=requestAnimationFrame(animate)
@@ -1805,12 +2186,13 @@ export async function start(root,f,signal,prefs){
       if(!signal.aborted) f.log.error('RhineLab recover',String(error))
     }finally{
       recovering=false
+      if(lostScene)scheduleRecover(700)
     }
   }
   function wakeScene(){
     if(signal.aborted||document.hidden||suspended) return
-    if(launchState?.dispatched) finishLaunchCleanup()
-    if(scene?.isContextLost){
+    if(launchState?.dispatched && wasHiddenBox)finishLaunchCleanup()
+    if(lostScene||scene?.isContextLost){
       scheduleRecover(0)
       return
     }
@@ -1819,7 +2201,7 @@ export async function start(root,f,signal,prefs){
       return
     }
     scene?.invalidate()
-    if(leftForPlayer&&ready&&!boot&&!viewer?.isOpen&&host.clientWidth>0&&host.clientHeight>0){
+    if(leftForPlayer&&!launchState&&ready&&!boot&&!viewer?.isOpen&&host.clientWidth>0&&host.clientHeight>0){
       leftForPlayer=false
       clearTimeout(playerFlagTimer)
       playReturnEntrance()
@@ -1828,6 +2210,8 @@ export async function start(root,f,signal,prefs){
     frame=requestAnimationFrame(animate)
   }
   listen(document,'visibilitychange',()=>{
+    if(document.hidden)sound.close()
+    scene?.setPaused(document.hidden||suspended)
     cancelAnimationFrame(frame)
     if(!document.hidden) wakeScene()
   })
@@ -1845,13 +2229,17 @@ export async function start(root,f,signal,prefs){
   function suspend(){
     if(signal.aborted||suspended) return
     suspended=true
+    playRequest?.abort()
+    sound.paused=true
+    sound.close()
+    scene?.setPaused(true)
     cancelAnimationFrame(frame);frame=0
     cancelAnimationFrame(returnFrame);returnFrame=0
-    clearTimeout(timeout);clearTimeout(refreshTimer);clearTimeout(hudTimer);clearTimeout(omniTimer);clearTimeout(volTimer);clearTimeout(launchTimer);clearTimeout(artTimer);clearTimeout(playerFlagTimer);clearTimeout(recoverTimer)
+    clearTimeout(timeout);clearTimeout(refreshTimer);clearTimeout(hudTimer);clearTimeout(omniTimer);clearTimeout(volTimer);clearTimeout(artTimer);clearTimeout(playerFlagTimer);clearTimeout(recoverTimer)
     omniAbort?.abort()
     if(boot) skip(false)
     if(launchState) finishLaunchCleanup()
-    if(viewer?.isOpen) viewer.close()
+    if(viewer){viewer.dispose();viewer=null}
     setPopover('')
     if(mode) showDrawer('')
     vault.dispose()
@@ -1859,26 +2247,28 @@ export async function start(root,f,signal,prefs){
   function resume(){
     if(signal.aborted) return
     suspended=false
+    sound.paused=false
+    scene?.setPaused(document.hidden)
     wasHiddenBox=false
     leftForPlayer=false
     clearTimeout(playerFlagTimer)
     let needsRefresh=queueDirtyWhileSuspended
     queueDirtyWhileSuspended=false
-    if(!needsRefresh){
+    if(!needsRefresh && snapshot.kind!=='library'){
       try{
         const head=pb.getQueue({limit:1})
         if(head.version!==snapshot.version || head.length!==snapshot.items.length) needsRefresh=true
         else nowIndex=head.currentIndex
       }catch{needsRefresh=true}
     }
-    if(needsRefresh) refresh()
+    if(needsRefresh) refresh(true)
     syncVolumeUI()
     syncLoopUI()
     readHostTheme()
     readEq()
     tick=0
-    playing=sync()
-    if(scene?.isContextLost){
+    playing=sync(true)
+    if(lostScene||scene?.isContextLost){
       scheduleRecover(0)
       return
     }

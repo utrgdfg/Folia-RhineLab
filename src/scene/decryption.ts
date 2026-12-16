@@ -53,13 +53,11 @@ const GROW: readonly Knot[] = [
 ];
 // The clearing front starts when the line finishes retracting. At 39.0 s
 // the upper half is already readable; height-dependent roughness moves with it.
+// Vellum withdrawal is separate from the edge of the clearing front.
+// Compress the last few frames into the interactive hold before filing.
 const REVEAL: readonly Knot[] = [
-  [38.84, 0],
-  [38.92, 0.28],
-  [39.0, 0.51],
-  [39.16, 0.74],
-  [39.32, 0.94],
-  [39.56, 1],
+  [38.84, 0], [38.88, .06], [38.92, .215], [39.04, .418],
+  [39.2, .591], [39.36, .751], [39.48, .905], [39.56, 1],
 ];
 const RETRACT: readonly Knot[] = [
   [37.72, 1],

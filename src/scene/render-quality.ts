@@ -135,8 +135,12 @@ export function renderDimensions(
   maxTextureSize: number,
   pixelBudget = 4_147_200,
 ) {
+  // A remounted page can have its full layout box while an ancestor is
+  // scaled to zero. CSS transforms don't trigger ResizeObserver when they
+  // finish. Never bake this temporary shrink into the GL drawing buffer.
+  const scale = Number.isFinite(stageScale) ? Math.max(1, stageScale) : 1;
   const requested =
-    (Math.min(deviceRatio, quality.pixelRatio) * stageScale * quality.scale) /
+    (Math.min(deviceRatio, quality.pixelRatio) * scale * quality.scale) /
     100;
   // Bound all full-resolution postprocessing targets to 8.3 MP and device limits.
   const ratio = Math.min(

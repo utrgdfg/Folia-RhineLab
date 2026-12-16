@@ -12,9 +12,10 @@ for (const name of ['client','terminal']) {
   }).outputFiles[0].contents
   files[name+'.mjs'] = js
 }
-for (const file of ['mod.json','LICENSE','THIRD_PARTY_NOTICES.md',...fs.readdirSync('licenses').map(x=>'licenses/'+x), ...manifest.preview?[manifest.preview]:[]]) {
-  files[file]=fs.readFileSync(file)
+for (const file of ['mod.json','LICENSE','THIRD_PARTY_NOTICES.md',...fs.readdirSync('licenses').sort().map(x=>'licenses/'+x)]) {
+  files[file]=Buffer.from(fs.readFileSync(file,'utf8').replace(/\r\n/g,'\n'))
 }
+if(manifest.preview) files[manifest.preview]=fs.readFileSync(manifest.preview)
 // Chromium caches imports by URL. Give each changed scene a fresh module URL.
 const bundle = files['terminal.mjs']
 const name = 'terminal-'+require('node:crypto').createHash('sha256').update(bundle).digest('hex').slice(0,12)+'.mjs'

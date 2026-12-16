@@ -13,7 +13,14 @@ export class RenderState {
   floats(...values: (number | undefined)[]) {
     // Match GPU float uniforms. IDs and monotonically increasing versions use
     // add() so long-running wallpapers never lose counter precision.
-    this.add(...values.map(value => value === undefined ? undefined : Math.fround(value)));
+    this.block(values);
+  }
+  block(values: ArrayLike<number | undefined>) {
+    for (let i=0; i<values.length; i++) {
+      const raw = values[i], value = raw === undefined ? undefined : Math.fround(raw);
+      if (this.values[this.cursor] !== value) this.changed = true;
+      this.values[this.cursor++] = value;
+    }
   }
   end() {
     const changed = this.changed || this.values.length !== this.cursor;

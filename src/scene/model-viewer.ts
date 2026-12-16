@@ -4,7 +4,8 @@ import { disposeThreeTree } from "./three-resources";
 import { themeEnvironment } from "./theme-material";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { createArchiveLighting } from "./archive-lighting";
-import { damp } from "./motion";
+import { damp, layerTravel } from "./motion";
+import { OpticalStudy, type StudyMode } from "./optical-study";
 import { ViewerCameraMotion } from "./viewer-camera";
 import { normalizeQuality, type RenderQuality } from "./render-quality";
 import {
@@ -14,6 +15,8 @@ import {
   updateFxaaResolution,
 } from "./quality-renderer";
 import { fullMotion, reducedMotion, type MotionPreferences } from "./motion-preferences";
+
+import { quietBands, type MusicBands } from "./archive-play-motion";
 
 const PARTS = [
   { id: "fasteners", label: "紧固件", en: "FASTENERS", depth: 2.75 },
@@ -36,7 +39,7 @@ type ModelSource = {
   updateMechanism?: (
     dt: number,
     playing: boolean,
-    energy: number,
+    bands: MusicBands,
     dark: number,
     reduced: boolean,
     accentHex?: string,
@@ -45,7 +48,7 @@ type ModelSource = {
 export class ModelViewer {
   private themeAmount = 0;
   private mechPlaying = false;
-  private mechEnergy = 0;
+  private mechBands = quietBands();
   private mechAccent = "#c9621d";
   private aaStyle: "crisp" | "soft" = "crisp";
   setTheme(value: number) {
@@ -54,9 +57,9 @@ export class ModelViewer {
   setAccentColor(hex: string) {
     if (hex) this.mechAccent = hex;
   }
-  setPlaybackState(playing: boolean, energy: number) {
+  setPlaybackState(playing: boolean, bands: MusicBands) {
     this.mechPlaying = playing;
-    this.mechEnergy = energy;
+    this.mechBands = bands;
   }
   readonly root: HTMLElement;
   private canvasHost: HTMLElement;
@@ -64,7 +67,14 @@ export class ModelViewer {
   private pipeline: ReturnType<typeof createViewerPipeline>;
   private quality = normalizeQuality(undefined);
   private superPerformance = false;
+  // Render targets and the environment map belong to this context. Even a
+  // quick restore needs a fresh viewer, independent of the main archive.
+  private contextLost = false;
+  private readonly markLost = () => { this.contextLost = true; };
+  get needsReplacement() { return this.contextLost; }
+  get canReopen() { return this.isOpen && !this.closing; }
   dispose() {
+    this.renderer.domElement.removeEventListener("webglcontextlost", this.markLost);
     this.disposeDeviceListener?.();
     this.request++;
     if (this.isOpen) this.finishClose(false);
@@ -75,7 +85,7 @@ export class ModelViewer {
     for (const pass of this.pipeline.composer.passes) pass.dispose();
     this.pipeline.composer.dispose();
     this.renderer.dispose();
-    this.renderer.forceContextLoss();
+    if (!this.renderer.getContext().isContextLost()) this.renderer.forceContextLoss();
     this.root.remove();
   }
   setSuperPerformance(enabled: boolean) {
@@ -85,6 +95,7 @@ export class ModelViewer {
   }
   private appliedQuality = "";
   private scene = new THREE.Scene();
+  private study = new OpticalStudy(this.scene);
   private camera = new THREE.PerspectiveCamera(34, 16 / 9, 0.3, 120);
   private controlCamera = this.camera.clone();
   private cameraMotion = new ViewerCameraMotion(this.camera);
@@ -129,6 +140,9 @@ export class ModelViewer {
     this.root.setAttribute("aria-labelledby", "viewer-title");
     this.root.innerHTML = `
       <div class="viewer-canvas"></div>
+      <div class="loop-caption" aria-hidden="true"><strong>RHINE LAB</strong><small>SYNTHESIZE INFORMATION</small><span>ANALYSIS　OS</span>
+        <svg viewBox="0 0 1600 900" preserveAspectRatio="none"><path d="M140 399H290L447 536H698L800 450"/><circle cx="447" cy="536" r="6"/><circle cx="800" cy="450" r="6"/></svg>
+        <b>MUSIC ARCHIVE</b><em>FOLIA　/　RHINE LAB</em></div>
       <div class="scene-atmosphere viewer-atmosphere" aria-hidden="true"></div>
       <header class="viewer-header">
         <button class="viewer-back" data-viewer="close">← <span>返回档案</span><kbd>ESC</kbd></button>
@@ -136,6 +150,7 @@ export class ModelViewer {
         <span class="viewer-index">360<span>°</span></span>
       </header>
       <div class="viewer-surface" role="group" aria-label="玻璃模式"><button data-viewer="clear" aria-pressed="true">清晰</button><button data-viewer="frosted" aria-pressed="false">磨砂</button></div>
+      <nav class="viewer-studies" aria-label="场景演示"><button data-viewer="optics" aria-pressed="false">双环特写</button><button data-viewer="infinity" aria-pressed="false">∞ 档案阵列</button></nav>
       <aside class="viewer-parts" aria-label="模型装配结构"><div>ASSEMBLY / 装配结构</div>${PARTS.map((p, i) => `<p><span>${String(i + 1).padStart(2, "0")}</span><strong>${p.label}</strong><small>${p.en}</small></p>`).join("")}</aside>
       <div class="viewer-loading" role="status"><span>正在载入模型…</span><button data-viewer="retry" hidden>重新载入 ↗</button></div>
       <footer class="viewer-footer">
@@ -150,6 +165,7 @@ export class ModelViewer {
       antialias: true,
       powerPreference: "high-performance",
     });
+    this.renderer.domElement.addEventListener("webglcontextlost", this.markLost);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.domElement.tabIndex = 0;
@@ -158,7 +174,7 @@ export class ModelViewer {
       "档案三维模型：拖动旋转，方向键平移，滚轮或加减键缩放，Home 复位",
     );
     this.canvasHost.appendChild(this.renderer.domElement);
-    this.scene.background = new THREE.Color("#eae5e1");
+    this.scene.background = new THREE.Color("#f4ece7");
     this.scene.fog = new THREE.Fog("#eae5e1", 13.5, 26.5);
     // Render-target textures belong to their WebGL context. Recreate the main
     // scene's light room here so this renderer receives its actual illumination.
@@ -189,6 +205,13 @@ export class ModelViewer {
     this.controls.update();
     this.cameraMotion.snap(this.controlCamera, this.controls.target);
     this.controls.addEventListener("start", () => this.interruptReset());
+    const loopButton=this.root.querySelector('[data-viewer="infinity"]')!;
+    const prepareLoop=()=>{
+      if(this.isOpen && !this.loading && !this.closing && this.source)
+        this.study.prepareLoop(this.renderer,this.camera);
+    };
+    loopButton.addEventListener("pointerenter",prepareLoop);
+    loopButton.addEventListener("focus",prepareLoop);
     this.root.addEventListener("click", (event) => {
       if (this.closing) return;
       const action = (event.target as HTMLElement).closest<HTMLElement>(
@@ -197,10 +220,17 @@ export class ModelViewer {
       if (action === "close") this.close();
       if (action === "retry") void this.load();
       if (this.loading || !this.source) return;
+      if (action === "optics" || action === "infinity") {
+        this.selectStudy(this.study.mode===action?"case":action);
+        this.onSound("tick");
+        return;
+      }
       if (action === "clear" || action === "frosted") {
+        if(this.study.mode!=="case") this.selectStudy("case");
         this.setSurface(action === "clear");
         this.onSound("tick");
       }
+      if ((action==="explode"||action==="assemble")&&this.study.mode!=="case") this.selectStudy("case");
       if (action === "explode" && this.targetSpread !== 1) {
         this.setExploded(true);
         this.onSound("explode");
@@ -210,7 +240,8 @@ export class ModelViewer {
         this.onSound("assemble");
       }
       if (action === "reset") {
-        this.resetView();
+        if(this.study.mode!=="case")this.selectStudy("case");
+        else this.resetView();
         this.onSound("tick");
       }
     });
@@ -266,6 +297,9 @@ export class ModelViewer {
     this.siblings.forEach(({ node }) => (node.inert = true));
     this.root.hidden = false;
     this.root.dataset.transition = "opening";
+    this.study.select("case",this.controlCamera,this.controls.target,reduced);
+    this.root.dataset.study="case";
+    for(const b of this.root.querySelectorAll(".viewer-studies button"))b.setAttribute("aria-pressed","false");
     this.root.querySelector("#viewer-title")!.textContent = title;
     this.root.querySelector("#viewer-file")!.textContent =
       "FILE " + id + " / INTERNAL DATABASE";
@@ -294,7 +328,7 @@ export class ModelViewer {
     this.setButtonsDisabled(true);
     try {
       const source = await this.provider();
-      if (!this.isOpen || this.closing || ticket !== this.request) {
+      if (!this.isOpen || this.closing || this.contextLost || ticket !== this.request) {
         source.dispose();
         return;
       }
@@ -441,7 +475,13 @@ export class ModelViewer {
       this.source.dispose();
       this.source = undefined;
     }
+    this.study.release();
+    this.controls.minDistance=5;
     this.groups.clear();
+    this.provider = undefined;
+    // Drop the secondary full-size color/depth attachments while keeping compiled programs warm.
+    this.pipeline.composer.setSize(1, 1);
+    this.renderer.setSize(1, 1, false);
     this.siblings.forEach(({ node, inert }) => (node.inert = inert));
     this.siblings = [];
     if (restoreFocus) {
@@ -451,7 +491,7 @@ export class ModelViewer {
   }
 
   private setButtonsDisabled(disabled: boolean) {
-    for (const action of ["explode", "assemble", "reset", "clear", "frosted"]) {
+    for (const action of ["explode", "assemble", "reset", "clear", "frosted", "optics", "infinity"]) {
       this.root.querySelector<HTMLButtonElement>(
         `[data-viewer="${action}"]`,
       )!.disabled = disabled;
@@ -468,6 +508,37 @@ export class ModelViewer {
       .setAttribute("aria-pressed", String(!clear));
     if (!this.motion.viewerModelTransition)
       this.clarity = { value: this.targetClarity, velocity: 0 };
+  }
+  private selectStudy(mode: StudyMode) {
+    this.interruptReset();
+    this.setExploded(false);
+    this.spread.value=this.spread.velocity=0;
+    this.root.dataset.study=mode;
+    this.source?.model.traverse(child=>{
+      if (!child.userData.probe) return;
+      const studying=mode==="optics";
+      if(child instanceof THREE.Mesh && child.geometry.type==="CylinderGeometry"){
+        child.scale.z=studying ? 2.35 : 1;
+        child.position.z=studying ? .165 : .061;
+      }else{
+        child.scale.setScalar(studying ? .54 : 1);
+        child.rotation.set(studying ? Math.PI/2 : .23,0,studying ? 0 : 1.91);
+        child.position.z=studying ? .352 : .129;
+      }
+    });
+    this.controls.minDistance=mode==="infinity"?1.15:5
+    this.study.select(mode,this.controlCamera,this.controls.target,this.reduced);
+    if(mode==="infinity"){
+      this.study.prepareLoop(this.renderer,this.camera);
+      this.cameraMotion.snap(this.controlCamera,this.controls.target);
+    }
+    for (const b of this.root.querySelectorAll<HTMLElement>(".viewer-studies button"))
+      b.setAttribute("aria-pressed",String(b.dataset.viewer===mode));
+    if(mode==="case")this.resetView();
+    if(!this.reduced) {
+      this.modelTransition?.cancel();
+      this.modelTransition=this.canvasHost.animate([{opacity:.16},{opacity:1}],{duration:470,easing:"ease-out"});
+    }
   }
   private setExploded(value: boolean) {
     this.targetSpread = value ? 1 : 0;
@@ -504,6 +575,7 @@ export class ModelViewer {
       this.isOpen && !this.loading && Boolean(this.source);
   }
   private interruptReset() {
+    this.study.interrupt();
     if (!this.cameraMotion.resetting) return;
     this.cameraMotion.interruptReset(this.controlCamera, this.controls.target);
     this.controls.update();
@@ -540,7 +612,8 @@ export class ModelViewer {
     if (!this.source || this.loading) return;
     if (event.key === "Home") {
       event.preventDefault();
-      this.resetView();
+      if(this.study.mode!=="case")this.selectStudy("case");
+      else this.resetView();
       this.onSound("tick");
       return;
     }
@@ -552,8 +625,8 @@ export class ModelViewer {
       );
       const next = THREE.MathUtils.clamp(
         distance * (event.key === "-" ? 1.12 : 1 / 1.12),
-        5,
-        28,
+        this.controls.minDistance,
+        this.controls.maxDistance,
       );
       this.controlCamera.position
         .sub(this.controls.target)
@@ -621,6 +694,7 @@ export class ModelViewer {
       this.superPerformance,
     );
     updateFxaaResolution(this.pipeline.fxaa, dims.width, dims.height);
+    if (!this.pipeline.smaa.enabled) this.pipeline.smaa.setSize(1,1);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.controlCamera.aspect = this.camera.aspect;
@@ -638,44 +712,58 @@ export class ModelViewer {
   }
 
   update(time: number) {
-    if (!this.isOpen) return;
+    if (!this.isOpen || this.contextLost) return;
     themeEnvironment(this.scene, this.renderer, this.themeAmount);
+
     this.source?.model.traverse((child) => {
       if (child.userData.themeAmount)
         child.userData.themeAmount.value = this.themeAmount;
     });
-    const dt = Math.min(this.lastTime ? time - this.lastTime : 1 / 60, 0.05);
+    const dt = Math.max(0,Math.min(this.lastTime ? time - this.lastTime : 1 / 60, 0.05));
     this.lastTime = time;
     if (this.source) {
       damp(this.clarity, this.targetClarity, 8, dt);
       if (
         Math.abs(this.clarity.value - this.targetClarity) < 0.0001 &&
         Math.abs(this.clarity.velocity) < 0.001
-      )
-        this.clarity = { value: this.targetClarity, velocity: 0 };
+      ) {
+        this.clarity.value = this.targetClarity;
+        this.clarity.velocity = 0;
+      }
       this.source.setClarity?.(this.clarity.value);
       if (this.motion.viewerModelTransition)
-        damp(this.spread, this.targetSpread, 5.5, dt);
-      else this.spread = { value: this.targetSpread, velocity: 0 };
+        damp(this.spread, this.targetSpread, 3.86, dt);
+      else {
+        this.spread.value = this.targetSpread;
+        this.spread.velocity = 0;
+      }
       if (
         Math.abs(this.spread.value - this.targetSpread) < 0.0001 &&
         Math.abs(this.spread.velocity) < 0.001
       ) {
-        this.spread = { value: this.targetSpread, velocity: 0 };
-        this.setStatus(this.targetSpread ? "已拆解" : "已组装");
+        this.spread.value = this.targetSpread;
+        this.spread.velocity = 0;
+        this.setStatus(this.study.mode==="optics"?"光学环组  /  双环连带":this.study.mode==="infinity"?"档案阵列  /  无限循环":this.targetSpread ? "已拆解" : "已组装");
       }
       for (const part of PARTS) {
-        this.groups.get(part.id)!.position.z = part.depth * this.spread.value;
+        const group=this.groups.get(part.id)!;
+        const isCore=part.id==="optical-core" || part.id==="optical-lenses";
+        const exposed=this.study.mode==="optics";
+        group.visible=this.study.mode==="case" || (exposed && isCore);
+        group.scale.z=exposed ? 2.15 : 1;
+        group.position.z=layerTravel(this.spread.value,part.depth);
       }
       this.source.updateMechanism?.(
         dt,
         this.mechPlaying,
-        this.mechEnergy,
+        this.mechBands,
         this.themeAmount,
         this.reduced,
         this.mechAccent,
       );
     }
+    this.study.update(dt,this.controlCamera,this.controls.target,this.themeAmount,this.reduced,this.camera.aspect<1.05);
+    this.root.classList.toggle("crossing",this.study.crossing);
     this.controls.update();
     this.cameraMotion.update(
       this.controlCamera,
@@ -686,7 +774,7 @@ export class ModelViewer {
     const portrait =
       this.root.closest<HTMLElement>("[data-layout]")?.dataset.layout ===
       "portrait";
-    const zoom = portrait
+    const zoom = portrait && this.study.mode==="case"
       ? Math.min(1.15, this.camera.aspect / 0.85) /
         (1 + 0.08 * this.spread.value)
       : 1;
@@ -702,6 +790,11 @@ export class ModelViewer {
     const objectDistance = this.camera.position.length();
     fog.near = Math.max(0, objectDistance - 1);
     fog.far = objectDistance + 12;
+    if(this.study.mode==="infinity"){
+      this.study.renderLoop(this.renderer,this.camera);
+      return;
+    }
+    this.pipeline.diffusion.enabled=false;
     if (this.quality.antialias === "smaa") this.pipeline.composer.render();
     else this.renderer.render(this.scene, this.camera);
   }

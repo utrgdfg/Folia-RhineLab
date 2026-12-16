@@ -1,0 +1,7 @@
+# Keep embedded CSS, module hashes and the installable directory stable on Windows.
+src/** text=auto eol=lf
+mod/** text=auto eol=lf
+mod.json text eol=lf
+THIRD_PARTY_NOTICES.md text eol=lf
+licenses/*.txt text eol=lf
+LICENSE text eol=lf

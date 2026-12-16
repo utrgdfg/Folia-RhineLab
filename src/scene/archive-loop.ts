@@ -6,8 +6,16 @@ export type ArchiveNavigation = { axis: 'row' | 'lane'; direction: number } | { 
 // These are initial GPU capacity and physical spacing, not library cardinality.
 export const LOOP_COLUMNS = 9
 export const LOOP_ROWS = 32
-export const COLUMN_SPACING = 5.2
-export const ROW_SPACING = 0.62
+// Joint fit of the 787 gate and both ranks, with the original GLB aspect.
+// Unlike the film, a file can change roles without changing its face scale.
+export const COLUMN_SPACING = 5.343
+export const ROW_SPACING = .437
+export const SHEET_DEPTH_SCALE = .385
+export const SHELF_LIFT = .361
+export const shelfCamera = {
+  yaw: 65.75, elevation: 18.25, distance: 41.4, span: 5.984,
+  x: -2.345, y: .53, z: .481
+} as const
 const POOL_LANES = [0, 1, 2, 3, 4, -2, -1, 5, 6]
 
 export function wrap(value: number, count: number) { return ((value % count) + count) % count }

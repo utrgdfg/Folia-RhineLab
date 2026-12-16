@@ -62,19 +62,43 @@ export async function playItem(f, snapshot, item){
   if(page.version!==snapshot.version || latest?.index!==item.index || key(latest.song)!==key(item.song) || !latest.song.ref) return false
   return pb.playQueueItem(item.index,latest.song.ref)
 }
-export async function probeAudioSignals(f){
-  // Prefer any future public host audio analyser first.
-  const pubSpec=f?.audio?.getSpectrum
-  if(typeof pubSpec==='function'){
-    return {spectrum:()=>pubSpec.call(f.audio), lyricTime:null, kind:'public'}
+// Only consider a resource the desktop host already fetched from its own assets directory.
+export function motionResource(href, entries){
+  const base=new URL('./assets/',href)
+  if(base.protocol!=='file:')return
+  for(const {name} of entries){
+    if(typeof name!=='string'||!name.startsWith(base.href))continue
+    if(/^motionSignals-[\w-]+\.js$/.test(name.slice(base.href.length)))return name
   }
-  // Optional read-only real-time FFT & lyric clock on verified desktop Folia 0.8.2 (file: protocol only).
-  // Automatically falls back to synthetic rhythm on newer/other versions without failing.
-  const version=f?.host?.folia
-  if(typeof location==='undefined' || location.protocol!=='file:') return {}
-  if(version!=='0.8.2') return {}
+}
+
+function read(fn){
+  try{return fn()}catch{return null}
+}
+export async function probeAudioSignals(f){
+  const audio=read(()=>f?.audio)
+  if(typeof audio?.getSpectrum==='function'||typeof audio?.getBands==='function'){
+    const spectrum=()=>audio.getSpectrum?.()
+    const bands=()=>audio.getBands?.()
+    return {spectrum:()=>read(spectrum),bands:()=>read(bands),lyricTime:null,kind:'public'}
+  }
+  if(globalThis.location?.protocol!=='file:')return {}
   try{
-    const mod=await import(new URL('./assets/motionSignals-mvPrm0GV.js',location.href).href)
-    return {spectrum:()=>mod.t?.spectrum?.get?.(), lyricTime:()=>mod.l?.get?.(), kind:'desktop-0.8.2'}
+    // Chromium may omit every file: entry from Resource Timing. Vite keeps its
+    // resolved modulepreload links in the document even after the buffer fills.
+    const links=document.querySelectorAll('head link[rel="modulepreload"][href]')
+    const resource=motionResource(location.href,Array.from(links,node=>({name:node.href}))) ||
+      motionResource(location.href,performance.getEntriesByType('resource'))
+    if(!resource)return {}
+    const mod=await import(resource)
+    // Bundler export letters may change. Match the complete band object by shape.
+    const group=Object.values(mod).find(x=>x?.spectrum?.get && x.bass?.get && x.mid?.get && x.treble?.get)
+    if(!group)return {}
+    const spectrum=()=>group.spectrum.get()
+    // Accept the old lyric clock alias only alongside the matching analyser export layout.
+    const knownLayout=mod.t===group && mod.m===group.spectrum && mod.r===group.bass && mod.h===group.treble
+    const clock=mod.lyricCurrentTime ?? (knownLayout ? mod.l : undefined)
+    const lyricTime=()=>clock.get()
+    return {spectrum:()=>read(spectrum),lyricTime:clock?.get?()=>read(lyricTime):null,kind:'desktop'}
   }catch{return {}}
 }

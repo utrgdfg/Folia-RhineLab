@@ -2,9 +2,9 @@
  * Supports light & dark adaptive themes, full-bleed stage, and clean system typography.
  */
 .opening{
-  --boot-bg-1:#ebe8e2;
-  --boot-bg-2:#e5e2dc;
-  --boot-bg-3:#e2ded8;
+  --boot-bg-1:#ece7e4;
+  --boot-bg-2:#eae5e1;
+  --boot-bg-3:#e7e1de;
   --boot-ink:#141713;
   --boot-ink-inv:#f3f1ec;
   --boot-panel:#121411;
@@ -39,7 +39,7 @@
 }
 .opening-bg{
   position:absolute;inset:-6%;width:112%;height:112%;
-  pointer-events:none;opacity:.38;will-change:transform
+  pointer-events:none;opacity:.12;will-change:transform
 }
 .opening-bg svg{width:100%;height:100%;display:block}
 .opening-bg g{stroke:var(--boot-curve)}
@@ -56,30 +56,30 @@
 .rhine-startup-stage .boot *,.rhine-startup-stage .brand,.rhine-startup-stage .powered{transition:none;animation:none}
 
 .rhine-startup-stage .brand{
-  position:absolute;left:64px;top:96px;z-index:5;
+  position:absolute;left:60px;top:115px;z-index:5;
   line-height:1.1;user-select:none;white-space:nowrap;opacity:0
 }
 .rhine-startup-stage .brand h1{
-  font-size:38px;letter-spacing:.12em;line-height:1.08;margin:0;
-  font-weight:650;color:var(--boot-ink);opacity:0
+  font:700 49px/1 Arial,sans-serif;letter-spacing:-.025em;margin:0;
+  color:var(--boot-ink);opacity:0
 }
 .rhine-startup-stage .brand>div{
-  margin-top:6px;font:500 15px/1.25 var(--code);
-  letter-spacing:.22em;color:var(--boot-muted);opacity:0
+  margin-top:0;font:600 20px/1 Arial,sans-serif;
+  letter-spacing:.13em;color:var(--boot-ink);opacity:0
 }
 .rhine-startup-stage .brand p{
-  margin:9px 0 0;font:500 14px/1.2 var(--code);
-  letter-spacing:.22em;color:var(--boot-subtle);
+  margin:2px 0 0;font:400 30px/1.05 Arial,sans-serif;
+  letter-spacing:.005em;color:var(--boot-ink);
   display:flex;align-items:center;gap:12px;opacity:0
 }
 .rhine-startup-stage .brand p span{
-  color:var(--boot-accent);font-weight:650
+  color:inherit;font-weight:700
 }
 
 .rhine-startup-stage .powered{
-  position:absolute;right:64px;bottom:96px;z-index:5;
-  font:450 15px/1 var(--code);letter-spacing:.18em;
-  color:var(--boot-muted);
+  position:absolute;right:60px;bottom:111px;z-index:5;
+  font:500 18px/1 Arial,sans-serif;letter-spacing:.025em;
+  color:var(--boot-ink);
   display:flex;align-items:center;gap:8px;opacity:0
 }
 .rhine-startup-stage .powered b{font-weight:650;color:var(--boot-ink)}
@@ -128,7 +128,7 @@
 
 .rhine-startup-stage .auth-status{
   position:absolute;left:932px;top:524px;
-  font:500 22px/1 var(--code);letter-spacing:.12em;
+  font:500 21px/1.2 Arial,sans-serif;letter-spacing:.025em;
   color:var(--boot-ink);
   display:flex;align-items:center;gap:12px;white-space:nowrap;opacity:0
 }

@@ -1,6 +1,16 @@
 const clamp = (value: number, low = 0, high = 1) => Math.min(high, Math.max(low, value));
 export type MusicBands = { low: number; mid: number; high: number; activity: number };
 export const quietBands = (): MusicBands => ({ low: 0, mid: 0, high: 0, activity: 0 });
+const bandKeys = ["low", "mid", "high"] as const;
+const valid = (v: number) => Number.isFinite(v) ? clamp(v) : 0;
+function rms(samples: ArrayLike<number>, start: number, end: number) {
+  let energy = 0;
+  for (let i = start; i < end; i++) {
+    const l = valid(samples[i]), r = valid(samples[i+64]);
+    energy += (l*l + r*r) / 2;
+  }
+  return Math.sqrt(energy / (end-start));
+}
 export class SpectrumEnvelope {
   bands = quietBands();
   private target = quietBands();
@@ -15,29 +25,25 @@ export class SpectrumEnvelope {
     // WE captures the wallpaper's own interaction sounds too. They cannot
     // start music mode from silence; already-established music keeps flowing.
     if (time <= this.localSoundUntil && this.bands.activity < .1) return;
-    const band = (start: number, end: number) => {
-      let energy = 0;
-      for (let i = start; i < end; i++) {
-        const l = Number.isFinite(samples[i]) ? clamp(samples[i]) : 0;
-        const r = Number.isFinite(samples[i + 64]) ? clamp(samples[i + 64]) : 0;
-        energy += (l * l + r * r) / 2;
-      }
-      return Math.sqrt(energy / (end - start));
-    };
-    this.target = { low: band(0, 8), mid: band(8, 32), high: band(32, 64), activity: 0 };
+    this.ingestBands(rms(samples,0,8), rms(samples,8,32), rms(samples,32,64), time);
+  }
+  ingestBands(low: number, mid: number, high: number, time: number) {
+    this.target.low = valid(low);
+    this.target.mid = valid(mid);
+    this.target.high = valid(high);
     this.received = time;
     if (Math.max(this.target.low, this.target.mid, this.target.high) > .012) this.audible = time;
   }
   update(dt: number, time: number, enabled: boolean): MusicBands {
     const fresh = enabled && time - this.received < .5;
-    for (const key of ["low", "mid", "high"] as const) {
+    for (const key of bandKeys) {
       const target = fresh ? this.target[key] : 0;
       const rate = target > this.bands[key] ? 16 : 3.2;
       this.bands[key] += (target - this.bands[key]) * (1 - Math.exp(-Math.min(dt, .1) * rate));
     }
     const active = fresh && time - this.audible < 1.5 ? 1 : 0;
     this.bands.activity += (active - this.bands.activity) * (1 - Math.exp(-Math.min(dt, .1) * (active ? 3 : 1.5)));
-    return { ...this.bands };
+    return this.bands;
   }
 }
 export function musicDisplacement(row: number, lane: number, time: number, bands: MusicBands, strength: number) {
@@ -79,9 +85,10 @@ export type RhythmFrame = { style: Record<RhythmStyle, number> };
 /** Crossfade styles without a beat gate: sustained notes remain visible. */
 export class RhythmMotion {
   private weights = { legacy: 1, wave: 0, lift: 0 };
+  private frame = {style:this.weights};
   update(_bands: MusicBands, _time: number, dt: number, style: RhythmStyle): RhythmFrame {
     for (const key of ['legacy', 'wave', 'lift'] as const) this.weights[key] += ((style === key ? 1 : 0) - this.weights[key]) * (1 - Math.exp(-clamp(dt, 0, .1) * 5));
-    return { style: { ...this.weights } };
+    return this.frame;
   }
 }
 /** x is the card's projected horizontal position, left=0, right=1. */

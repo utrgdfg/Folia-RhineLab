@@ -7,7 +7,7 @@ const STANDBY_TTL_MS = 5 * 60 * 1000
 export default function activate(folium) {
   if (folium.env?.context && folium.env.context !== 'main') return
   let active, autoTimer, opened=false, standby=null
-  const prefs = {boot:true, dark:false, quality:'high', aaStyle:'crisp', rhythm:'wave', entrance:'sea', typeface:'lab', ambient:true, spineLyric:false, uiStyle:'pv', logoPreset:'default'}
+  const prefs = {boot:true, dark:false, quality:'high', glass:'classic', sound:false, soundVolume:.35, aaStyle:'crisp', rhythm:'wave', entrance:'sea', typeface:'lab', ambient:true, spineLyric:false, keepIdleCovers:false, uiStyle:'pv', logoPreset:'default'}
   function destroyStandby(){
     if(!standby) return
     const cur=standby

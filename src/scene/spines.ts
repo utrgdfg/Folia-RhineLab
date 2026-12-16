@@ -23,9 +23,12 @@ export const FALLBACK_H = ART_SIZE
 export const INLAY_SIZE = 0.274
 export const INLAY_POS: [number, number, number] = [-2.159, 3.7 - INLAY_SIZE / 2, 0.212]
 // Right edge of the former strip, shared by the array, extracted file and viewer.
-export const COVER_SIZE = 1.02
-export const COVER_POSITION: [number, number, number] = [2.28 - COVER_SIZE / 2, 2.68, 0.258]
+export const COVER_SIZE = .62
+export const COVER_POSITION: [number, number, number] = [2.28 - COVER_SIZE / 2, 1.054, 0.258]
 const MAX_CONCURRENT = 8
+const COVER_TIMEOUT_MS = 5000
+const BACKGROUND_GRACE_MS = 1200
+const RETRY_DELAYS_MS = [650, 2000]
 const UPLOAD_INTERVAL_MS = 320
 const BG_UPLOAD_INTERVAL_MS = 2400
 const GLIDE_VISIBLE_UPLOAD_MS = 220
@@ -65,7 +68,7 @@ export function composeArtworkInlay(img: HTMLImageElement) {
   const c = document.createElement('canvas')
   const size = ART_SIZE - 2 * ART_PAD
   c.width = c.height = size
-  const ctx = c.getContext('2d')!
+  const ctx = c.getContext('2d', {willReadFrequently: true})!
   ctx.imageSmoothingQuality = 'high'
   ctx.save()
   roundRectPath(ctx, 0, 0, size, size, 3)
@@ -108,15 +111,19 @@ function cacheThumb(url: string, img: HTMLImageElement): HTMLCanvasElement {
 type CoverSource = HTMLImageElement | HTMLCanvasElement
 
 type SpineTile = {
+  id: string
   slot: number
   title: string
   url: string
   textDrawn: boolean
   coverDrawn: boolean
   coverPending: boolean
-  coverFailed: boolean
+  failures: number
+  retryAt: number
+  priority: number
   uploaded: boolean
   coverUploaded: boolean
+  touchedFrame?: number
   coverThumb?: HTMLCanvasElement
   loadingImg?: HTMLImageElement
 }
@@ -194,6 +201,24 @@ export function drawFallback(ctx: CanvasRenderingContext2D, id: string, title: s
   drawInlay(ctx, -1, img)
 }
 
+// Selected and 360° faces use one HD texture and one draw call. The inlay samples
+// the photo inside the frame, above the caption. The original atlas stays behind it.
+export function createCoverGeometry() {
+  const geo = new THREE.BufferGeometry()
+  const r = INLAY_SIZE / 2, h = COVER_SIZE / 2
+  const x = INLAY_POS[0]-COVER_POSITION[0], y = INLAY_POS[1]-COVER_POSITION[1]
+  const z = INLAY_POS[2]-COVER_POSITION[2]+.001
+  geo.setAttribute('position',new THREE.Float32BufferAttribute([
+    -h,h,.001,h,h,.001,-h,-h,.001,h,-h,.001,
+    x-r,y+r,z,x+r,y+r,z,x-r,y-r,z,x+r,y-r,z,
+  ],3))
+  geo.setAttribute('uv',new THREE.Float32BufferAttribute([
+    0,1,1,1,0,0,1,0, .1,.96,.9,.96,.1,.16,.9,.16,
+  ],2))
+  geo.setIndex([0,2,1,2,3,1,4,6,5,6,7,5])
+  return geo
+}
+
 // The square's upper rim remains visible between rows. Reuse the inlay's
 // atlas slot for it, even on a returning copy, without an extra draw call.
 // tile.x is an atlas slot, -1 hides an unpublished slot, -2 selects the small fallback.
@@ -229,6 +254,8 @@ export function setSpineSlot(geo: THREE.BufferGeometry, id: string, slot = -2) {
 export class SpineInk {
   private canvas = document.createElement('canvas')
   private texture = new THREE.CanvasTexture(this.canvas)
+  readonly visibility = {value:1}
+  readonly coverVisibility = {value:1}
   private active = {value: -1}
   private stamp = ''
 
@@ -263,10 +290,14 @@ export class SpineInk {
     })
     mat.onBeforeCompile = shader => {
       shader.uniforms.spineActive = this.active
+      shader.uniforms.printLevel = this.visibility
+      shader.uniforms.coverLevel = this.coverVisibility
       shader.uniforms.spineLyric = {value: this.texture}
-      shader.vertexShader = 'attribute vec2 tile; uniform float spineActive; varying vec2 vLiveUv; varying vec2 vPrintUv;\n' +
+      shader.vertexShader = 'attribute vec2 tile; uniform float spineActive, printLevel, coverLevel; varying float vInkLevel; varying vec2 vLiveUv; varying vec2 vPrintUv;\n' +
         shader.vertexShader.replace('#include <uv_vertex>', `#include <uv_vertex>
           bool front = normal.z > 0.5;
+          // Both front quads carry artwork. The top holds the title or lyric.
+          vInkLevel = front ? coverLevel : printLevel;
           vPrintUv = front && position.x > 0.0 ? uv : vec2(-1.);
           bool single = tile.x == -2.0;
           float slot = max(tile.x, 0.0);
@@ -283,10 +314,14 @@ export class SpineInk {
           vLiveUv = !front && spineActive >= 0.0 && tile.y == spineActive
             ? vec2(pixel.x / ${TILE_W}.0, 1.0 - pixel.y / ${TILE_H}.0) : vec2(-1.);
         `).replace('#include <project_vertex>', '#include <project_vertex>\nif (tile.x == -1.0) gl_Position = vec4(2., 2., 2., 1.);')
-      shader.fragmentShader = 'uniform sampler2D spineLyric; varying vec2 vLiveUv; varying vec2 vPrintUv;\n' +
+      shader.fragmentShader = 'varying float vInkLevel; uniform sampler2D spineLyric; varying vec2 vLiveUv; varying vec2 vPrintUv;\n' +
         shader.fragmentShader.replace('#include <map_fragment>', `
           if (vLiveUv.x >= 0.0) diffuseColor *= texture2D(spineLyric, vLiveUv);
           else diffuseColor *= texture2D(map, vMapUv);
+          #ifdef USE_INSTANCING
+            diffuseColor.a *= vPrintUv.x >= 0.0 ? .84 : .43;
+          #endif
+          diffuseColor.a *= vInkLevel;
           if (vPrintUv.x >= 0.0) {
             vec2 edge = min(vPrintUv, 1.0 - vPrintUv);
             float d = min(edge.x, edge.y);
@@ -296,28 +331,37 @@ export class SpineInk {
           }
         `)
     }
-    mat.customProgramCacheKey = () => 'rhine-spine-ink-v1'
+    mat.customProgramCacheKey = () => 'rhine-spine-ink-v2'
     return mat
   }
 }
 
 export class SpineAtlas {
   private canvas = document.createElement('canvas')
-  private ctx = this.canvas.getContext('2d')!
+  // Keep the source in system memory. Reading a GPU-backed canvas for
+  // every small update otherwise serializes the WebGL command queue.
+  private ctx = this.canvas.getContext('2d', {willReadFrequently: true})!
   private texture = new THREE.CanvasTexture(this.canvas)
+  private paused = false
+  private frame = 0
+  private resolvedTiles: (SpineTile | undefined)[] = []
+  private resolvedIndices = new Int32Array(512)
+  setPaused(paused: boolean) {
+    this.paused = paused
+    if (!paused) this.pump()
+  }
   private tiles = new THREE.InstancedBufferAttribute(new Float32Array(512 * 2), 2)
   private mesh: THREE.InstancedMesh
   private cache = new Map<string, SpineTile>()
-  private loadQueue: Array<{ id: string; url: string }> = []
-  private priorityQueue: Array<{ id: string; url: string }> = []
-  private queuedIds = new Set<string>()
-  private prioritizedIds = new Set<string>()
+  private loadQueue = new Set<SpineTile>()
+  private priorityQueue: SpineTile[] = []
+  private requests = new Map<SpineTile, number>()
   private pendingCovers: Array<{ id: string; tile: SpineTile; img: HTMLImageElement }> = []
   private stamp = ''
-  private loading = 0
   private dirty = false
   private textureDirty = true
   private urgentUpload = false
+  private revision = 0
   private lastUpload = 0
   private dark = false
   private visibleIds = new Set<string>()
@@ -332,6 +376,7 @@ export class SpineAtlas {
     this.texture.minFilter = THREE.LinearMipmapLinearFilter
     this.texture.magFilter = THREE.LinearFilter
     this.texture.anisotropy = 16
+
 
     const geo = createSpineGeometry(this.tiles)
     const mat = ink.material(this.texture)
@@ -352,7 +397,41 @@ export class SpineAtlas {
   }
 
   get stateVersion() {
-    return `${this.texture.version}:${this.tiles.version}:${this.mesh.count}`
+    return `${this.revision}:${this.tiles.version}:${this.mesh.count}`
+  }
+
+  private uploadChanges(renderer: THREE.WebGLRenderer) {
+    // Three r183's copyTextureToTexture queries GL unpack state per patch.
+    // Batch once between renders, using the renderer's binding cache. Fall
+    // back to the normal Three upload for new, resized or restored textures.
+    const props = renderer.properties.get(this.texture)
+    if (!props.__webglTexture || props.__version !== this.texture.version ||
+        renderer.capabilities.maxTextureSize < ATLAS_W) return false
+    const gl = renderer.getContext()
+    const copy = (x: number, y: number, w: number, h: number) => {
+      const pixels = this.ctx.getImageData(x, y, w, h).data
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, x, ATLAS_H-y-h, w, h, gl.RGBA, gl.UNSIGNED_BYTE,
+        new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength))
+    }
+    renderer.state.activeTexture(gl.TEXTURE0)
+    renderer.state.bindTexture(gl.TEXTURE_2D, props.__webglTexture)
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1)
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0)
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
+    try {
+      for (const tile of this.cache.values()) {
+        const i = tile.slot
+        if (!tile.uploaded) copy(i % COLS * TILE_W, Math.floor(i / COLS) * TILE_H, TILE_W, TILE_H)
+        // Clear stale art when a recycled slot has no cover yet.
+        if (!tile.uploaded || (tile.coverDrawn && !tile.coverUploaded))
+          copy(ART_X + i % ART_COLS * ART_SIZE, Math.floor(i / ART_COLS) * ART_SIZE, ART_SIZE, ART_SIZE)
+      }
+      gl.generateMipmap(gl.TEXTURE_2D)
+    } finally {
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0)
+      renderer.state.unbindTexture()
+    }
+    return true
   }
 
   private touchTile(id: string, tile: SpineTile) {
@@ -383,19 +462,14 @@ export class SpineAtlas {
 
   clear() {
     for (const tile of this.cache.values()) {
-      if (tile.loadingImg) {
-        tile.loadingImg.onload = tile.loadingImg.onerror = null
-        tile.loadingImg.removeAttribute('src')
-      }
+      this.cancelRequest(tile)
       tile.coverThumb = undefined
     }
     this.cache.clear()
-    this.loadQueue.length = 0
+    this.resolvedTiles.length = 0
+    this.loadQueue.clear()
     this.priorityQueue.length = 0
-    this.queuedIds.clear()
-    this.prioritizedIds.clear()
     this.pendingCovers.length = 0
-    this.loading = 0
     this.stamp = ''
     this.dirty = false
     this.textureDirty = true
@@ -427,24 +501,23 @@ export class SpineAtlas {
         }
       }
       if (victimKey === null || !victimTile) return null
-      if (victimTile.loadingImg) {
-        victimTile.loadingImg.onload = victimTile.loadingImg.onerror = null
-        victimTile.loadingImg.removeAttribute('src')
-        victimTile.loadingImg = undefined
-        this.loading = Math.max(0, this.loading - 1)
-      }
+      this.cancelRequest(victimTile)
+      this.loadQueue.delete(victimTile)
       slot = victimTile.slot
       this.cache.delete(victimKey)
     }
     const cachedThumb = url ? persistentCovers.get(url) : undefined
     const tile: SpineTile = {
+      id,
       slot,
       title,
       url,
       textDrawn: false,
       coverDrawn: Boolean(cachedThumb),
       coverPending: false,
-      coverFailed: false,
+      failures: 0,
+      retryAt: 0,
+      priority: Infinity,
       uploaded: false,
       coverUploaded: false,
       coverThumb: cachedThumb,
@@ -461,10 +534,7 @@ export class SpineAtlas {
     tile.textDrawn = true
     this.dirty = true
     this.textureDirty = true
-    if (url && !cachedThumb && !this.queuedIds.has(id)) {
-      this.queuedIds.add(id)
-      this.loadQueue.push({ id, url })
-    }
+    if (url && !cachedThumb) this.loadQueue.add(tile)
     return tile
   }
 
@@ -487,64 +557,88 @@ export class SpineAtlas {
     this.pump()
   }
 
+  private cancelRequest(tile: SpineTile) {
+    const img = tile.loadingImg
+    if (!img) return
+    this.requests.delete(tile)
+    tile.loadingImg = undefined
+    img.onload = img.onerror = null
+    img.removeAttribute('src')
+  }
+
+  private failed(tile: SpineTile, now: number) {
+    // Retry only on demand while visible. A broken URL must not spin each frame.
+    tile.retryAt = now + (RETRY_DELAYS_MS[tile.failures++] ?? Infinity)
+  }
+
+  // A successful focus decode can rescue a failed thumbnail. Keep the same
+  // slot and let the regular atlas upload batch publish the new pixels.
+  supplyCover(id: string, url: string, image: HTMLImageElement) {
+    if (!url || !image.naturalWidth) return
+    const thumb = cacheThumb(url, image)
+    const tile = this.cache.get(id)
+    if (!tile || tile.url !== url || tile.coverDrawn) return
+    this.cancelRequest(tile)
+    this.loadQueue.delete(tile)
+    tile.coverThumb = thumb
+    tile.coverPending = false
+    tile.coverDrawn = true
+    tile.coverUploaded = false
+    drawInlay(this.ctx, tile.slot, thumb)
+    this.dirty = true
+    this.textureDirty = true
+  }
+
   /** Draw at most `budget` finished cover images per frame to keep opening and scrolling butter-smooth. */
-  stepWork(budget = 12) {
+  stepWork(budget = 12, deferPump = false) {
+    const now = performance.now()
+    for (const [tile, deadline] of this.requests) {
+      if (now < deadline) continue
+      this.cancelRequest(tile)
+      this.failed(tile, now)
+    }
     let drawn = 0
     while (drawn < budget && this.pendingCovers.length > 0) {
       const job = this.pendingCovers.shift()!
-      if (this.cache.get(job.id) !== job.tile) continue
-      const thumb = cacheThumb(job.tile.url, job.img)
-      job.tile.coverThumb = thumb
-      job.tile.coverPending = false
-      job.tile.coverDrawn = true
-      job.tile.coverUploaded = false
-      drawInlay(this.ctx, job.tile.slot, thumb)
-      this.dirty = true
-      this.textureDirty = true
+      if (this.cache.get(job.id) !== job.tile || job.tile.coverDrawn) continue
+      this.supplyCover(job.id, job.tile.url, job.img)
       drawn++
     }
-    if ((this.priorityQueue.length > 0 || this.loadQueue.length > 0) && this.loading < MAX_CONCURRENT) this.pump()
+    if (!deferPump) this.pump()
     return drawn
   }
 
-  private prioritizeCover(id: string, url: string) {
-    if (!url || this.prioritizedIds.has(id)) return
-    this.prioritizedIds.add(id)
-    this.queuedIds.add(id)
-    this.priorityQueue.push({ id, url })
-  }
-
   private pump() {
-    while (this.loading < MAX_CONCURRENT && (this.priorityQueue.length > 0 || this.loadQueue.length > 0)) {
+    if (this.paused) return
+    while (this.requests.size < MAX_CONCURRENT && (this.priorityQueue.length || this.loadQueue.size)) {
       const fromPriority = this.priorityQueue.length > 0
-      const next = fromPriority ? this.priorityQueue.shift()! : this.loadQueue.shift()!
-      if (fromPriority) this.prioritizedIds.delete(next.id)
-      this.queuedIds.delete(next.id)
-      const tile = this.cache.get(next.id)
-      if (!tile || tile.coverDrawn || tile.coverPending || tile.coverFailed || tile.loadingImg) continue
+      const tile = fromPriority ? this.priorityQueue.pop()! : this.loadQueue.values().next().value!
+      tile.priority = Infinity
+      this.loadQueue.delete(tile)
+      if (this.cache.get(tile.id) !== tile || tile.coverDrawn || tile.coverPending || tile.loadingImg) continue
       const img = new Image()
       tile.loadingImg = img
-      this.loading++
+      this.requests.set(tile, performance.now() + COVER_TIMEOUT_MS)
       img.crossOrigin = 'anonymous'
       img.decoding = 'async'
       const finish = () => {
-        if (this.cache.get(next.id) !== tile) return
-        this.loading--
+        if (tile.loadingImg !== img || this.cache.get(tile.id) !== tile) return
+        this.requests.delete(tile)
         tile.loadingImg = undefined
         img.onload = img.onerror = null
         if (img.naturalWidth) {
           tile.coverPending = true
-          const entry = { id: next.id, tile, img }
+          const entry = { id: tile.id, tile, img }
           if (fromPriority) this.pendingCovers.unshift(entry)
           else this.pendingCovers.push(entry)
         } else {
-          tile.coverFailed = true
+          this.failed(tile, performance.now())
         }
         this.pump()
       }
       img.onload = finish
       img.onerror = finish
-      img.src = next.url
+      img.src = tile.url
     }
   }
 
@@ -559,7 +653,7 @@ export class SpineAtlas {
    * - settled: upload immediately when visible tracks are waiting, otherwise batch incoming covers smoothly.
    */
   flushTexture(
-    _renderer?: THREE.WebGLRenderer,
+    renderer?: THREE.WebGLRenderer,
     force = false,
     deferUpload = false,
     hasUnuploadedVisible = false,
@@ -576,11 +670,13 @@ export class SpineAtlas {
     } else if (
       !immediate &&
       !hasUnuploadedVisible &&
-      (this.loading > 0 || this.pendingCovers.length > 0) &&
+      (this.requests.size > 0 || this.pendingCovers.length > 0) &&
       now - this.lastUpload < BG_UPLOAD_INTERVAL_MS
     ) {
       return false
     }
+    if (!renderer || immediate || !this.uploadChanges(renderer)) this.texture.needsUpdate = true
+    this.revision++
     this.textureDirty = false
     this.urgentUpload = false
     this.lastUpload = now
@@ -588,7 +684,6 @@ export class SpineAtlas {
       if (tile.textDrawn) tile.uploaded = true
       if (tile.coverDrawn) tile.coverUploaded = true
     }
-    this.texture.needsUpdate = true
     return true
   }
 
@@ -616,20 +711,27 @@ export class SpineAtlas {
     if (this.mesh.instanceMatrix !== source.instanceMatrix) {
       this.mesh.instanceMatrix = source.instanceMatrix
     }
+    this.frame++
     const count = cells.length
     const resized = this.ensureTileCapacity(Math.max(count, source.instanceMatrix.count))
 
     // Draw decoded covers into the 2D canvas BEFORE deciding whether to upload this frame,
     // and allocate all visible tiles BEFORE flushTexture() so the canvas is never mutated
     // after texture.needsUpdate = true is armed for the upcoming render pass!
-    if (!strictDefer) this.stepWork(deferUpload ? 6 : 14)
+    if (!strictDefer) this.stepWork(deferUpload ? 6 : 14, true)
 
     const records = catalog.records
     const playing = this.ink.activeIndex
     const liveCell = records[playing]?.track ? selectionCell(playing, center, undefined, catalog) : null
-    const resolved: Array<{ tile?: SpineTile; index: number }> = new Array(count)
+    if (this.resolvedIndices.length < count) this.resolvedIndices = new Int32Array(this.tiles.count)
+    const resolved = this.resolvedTiles
     let needEvictSet = false
     let hasUnuploadedVisible = false
+    // Re-rank from this frame's cells. Previous columns stay in the
+    // background queue and repeated copies of a song share one request.
+    for (const tile of this.priorityQueue) tile.priority = Infinity
+    this.priorityQueue.length = 0
+    const now = performance.now()
 
     for (let i = 0; i < count; i++) {
       const track = records[fileAtCell(cells[i], catalog)]?.track
@@ -639,9 +741,10 @@ export class SpineAtlas {
       if (track) {
         tile = this.cache.get(track.id)
         if (tile) {
-          this.touchTile(track.id, tile)
-          if (!tile.coverDrawn && !tile.coverPending && !tile.coverFailed && !tile.loadingImg && tile.url) {
-            this.prioritizeCover(track.id, tile.url)
+          // Repeated loop copies share one slot. Below capacity no eviction is possible.
+          if (this.cache.size >= SLOTS && tile.touchedFrame !== this.frame) {
+            tile.touchedFrame = this.frame
+            this.touchTile(track.id, tile)
           }
         } else {
           if (!needEvictSet && this.cache.size >= SLOTS) {
@@ -659,15 +762,18 @@ export class SpineAtlas {
             }
           }
           tile = this.ensureTile(track.id, track.title, track.coverUrl || '', needEvictSet ? this.visibleIds : undefined) ?? undefined
-          if (tile && !tile.coverDrawn && !tile.coverPending && !tile.coverFailed && !tile.loadingImg && tile.url) {
-            this.prioritizeCover(track.id, tile.url)
-          }
+        }
+        if (tile && tile.url && !tile.coverDrawn && !tile.coverPending && !tile.loadingImg && tile.retryAt <= now) {
+          const distance = Math.abs(cells[i].lane - center.lane) * 32 + Math.abs(cells[i].row - center.row)
+          if (tile.priority === Infinity) this.priorityQueue.push(tile)
+          tile.priority = Math.min(tile.priority, distance)
         }
         if (tile && (!tile.uploaded || (tile.coverDrawn && !tile.coverUploaded))) {
           hasUnuploadedVisible = true
         }
       }
-      resolved[i] = { tile, index }
+      resolved[i] = tile
+      this.resolvedIndices[i] = index
     }
 
     // Flush texture AFTER all tile allocations/repaints for this frame so GPU pixels and
@@ -677,7 +783,7 @@ export class SpineAtlas {
     const tileArr = this.tiles.array as Float32Array
     let tilesChanged = resized || this.mesh.count !== count
     for (let i = 0; i < count; i++) {
-      const { tile, index } = resolved[i]
+      const tile = resolved[i], index = this.resolvedIndices[i]
       // A freshly recycled slot still holds the previous song on the GPU until flushTexture.
       const slot = tile?.uploaded ? tile.slot : -1
       const o = i * 2
@@ -692,6 +798,22 @@ export class SpineAtlas {
     this.mesh.count = count
     if (tilesChanged) {
       this.tiles.needsUpdate = true
+    }
+    this.priorityQueue.sort((a, b) => b.priority - a.priority)
+    // If a fast lane change left every loader busy, give the new column a
+    // head start. Requeue only stale off-column work, without counting it
+    // as a failure or repeatedly cancelling requests during a fling.
+    const nearest = this.priorityQueue[this.priorityQueue.length - 1]
+    if (nearest && nearest.priority < 32 && this.requests.size === MAX_CONCURRENT && !this.paused) {
+      const column = catalog.columnFiles(center.lane)
+      let freed = 0
+      for (const [tile, deadline] of this.requests) {
+        if (deadline - now > COVER_TIMEOUT_MS - BACKGROUND_GRACE_MS) break
+        if (column.some(i => records[i]?.track?.id === tile.id)) continue
+        this.cancelRequest(tile)
+        this.loadQueue.add(tile)
+        if (++freed >= Math.min(3, this.priorityQueue.length)) break
+      }
     }
     this.pump()
   }

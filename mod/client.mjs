@@ -4,7 +4,7 @@ var STANDBY_TTL_MS = 5 * 60 * 1e3;
 function activate(folium) {
   if (folium.env?.context && folium.env.context !== "main") return;
   let active, autoTimer, opened = false, standby = null;
-  const prefs = { boot: true, dark: false, quality: "high", aaStyle: "crisp", rhythm: "wave", entrance: "sea", typeface: "lab", ambient: true, spineLyric: false, uiStyle: "pv", logoPreset: "default" };
+  const prefs = { boot: true, dark: false, quality: "high", glass: "classic", sound: false, soundVolume: 0.35, aaStyle: "crisp", rhythm: "wave", entrance: "sea", typeface: "lab", ambient: true, spineLyric: false, keepIdleCovers: false, uiStyle: "pv", logoPreset: "default" };
   function destroyStandby() {
     if (!standby) return;
     const cur = standby;
@@ -72,7 +72,7 @@ function activate(folium) {
       host.remove();
     };
     active = dispose;
-    import("./terminal-16c7f7d8bf8f.mjs").then(({ start }) => {
+    import("./terminal-36d2fe0f1a43.mjs").then(({ start }) => {
       if (!controller.signal.aborted) return start(root, folium, controller.signal, prefs);
     }).then((ctrl) => {
       if (controller.signal.aborted) return;

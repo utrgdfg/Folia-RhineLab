@@ -9,13 +9,24 @@ export class ArchiveVisibility {
   private matrix = new THREE.Matrix4();
   private box = new THREE.Box3();
   candidates = 0;
-  private previous: number[] = [];
+  private previous = new Float64Array(38).fill(NaN);
+  private inputs = new Float64Array(38);
+  private inverse = new THREE.Matrix4();
+  private slab = new THREE.Box3();
+  private point = new THREE.Vector3();
+  private vertices = Array.from({length:8},()=>new THREE.Vector3());
+  private pool: ArchiveCell[] = [];
   private cachedCells: ArchiveCell[] = [];
   update(source: THREE.PerspectiveCamera, far: number, trackX: number, trackZ: number, extra: boolean): ArchiveCell[] {
-    const inputs = [...source.projectionMatrix.elements, ...source.matrixWorldInverse.elements,
-      source.near, source.far, far, trackX, trackZ, Number(extra)];
-    if (inputs.every((value, i) => value === this.previous[i])) return this.cachedCells;
-    this.previous = inputs;
+    const inputs = this.inputs;
+    inputs.set(source.projectionMatrix.elements);
+    inputs.set(source.matrixWorldInverse.elements,16);
+    inputs[32]=source.near; inputs[33]=source.far; inputs[34]=far;
+    inputs[35]=trackX; inputs[36]=trackZ; inputs[37]=Number(extra);
+    let equal = true;
+    for(let i=0;i<inputs.length;i++) if(inputs[i]!==this.previous[i]) {equal=false;break;}
+    if(equal)return this.cachedCells;
+    this.previous.set(inputs);
     this.camera.copy(source, false);
     this.camera.far = Math.min(source.far, Math.max(source.near + 1, far + 8));
     this.camera.updateProjectionMatrix();
@@ -27,28 +38,36 @@ export class ArchiveVisibility {
     this.camera.projectionMatrixInverse.copy(this.camera.projectionMatrix).invert();
     this.matrix.multiplyMatrices(this.camera.projectionMatrix, source.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this.matrix);
-    const inverse = this.matrix.clone().invert();
-    const vertices = Array.from({length:8},(_,i)=>new THREE.Vector3(i&1?1:-1,i&2?1:-1,i&4?1:-1).applyMatrix4(inverse));
-    const slab = new THREE.Box3();
+    const inverse = this.inverse.copy(this.matrix).invert();
+    const vertices = this.vertices;
+    for(let i=0;i<8;i++) vertices[i].set(i&1?1:-1,i&2?1:-1,i&4?1:-1).applyMatrix4(inverse);
+    const slab = this.slab.makeEmpty();
     const bottom = -6.5, top = 6.5;
     for (const point of vertices) if(point.y >= bottom && point.y <= top) slab.expandByPoint(point);
-    for (const [a,b] of edges) for (const y of [bottom,top]) {
+    for (const [a,b] of edges) for (let y=bottom; y<=top; y+=top-bottom) {
       const start=vertices[a],end=vertices[b],dy=end.y-start.y;
       if(Math.abs(dy)<1e-9)continue;
       const t=(y-start.y)/dy;
-      if(t>=0&&t<=1)slab.expandByPoint(start.clone().lerp(end,t));
+      if(t>=0&&t<=1)slab.expandByPoint(this.point.copy(start).lerp(end,t));
     }
     if(slab.isEmpty()) { this.candidates=0; return this.cachedCells = []; }
     const minLane=Math.floor((slab.min.x-2.8+trackX)/COLUMN_SPACING+2)-1;
     const maxLane=Math.ceil((slab.max.x+2.8+trackX)/COLUMN_SPACING+2)+1;
     const minRow=Math.floor((slab.min.z-.6-trackZ)/ROW_SPACING+15.5)-2;
     const maxRow=Math.ceil((slab.max.z+.6-trackZ)/ROW_SPACING+15.5)+2;
-    const cells: ArchiveCell[]=[];
-    for(let lane=minLane;lane<=maxLane;lane++)for(let row=minRow;row<=maxRow;row++) {
+    const cells = this.cachedCells;
+    cells.length=0;
+    // Draw glass shells front to back from the -X/+Z shelf camera so
+    // occluded fragments can fail the depth test before refraction.
+    for(let lane=minLane;lane<=maxLane;lane++)for(let row=maxRow;row>=minRow;row--) {
       const x=(lane-2)*COLUMN_SPACING-trackX, z=(row-15.5)*ROW_SPACING+trackZ;
       this.box.min.set(x-2.8,bottom,z-1.2);
       this.box.max.set(x+2.8,top,z+1.2);
-      if(this.frustum.intersectsBox(this.box))cells.push({lane,row});
+      if(this.frustum.intersectsBox(this.box)) {
+        const cell = this.pool[cells.length] ??= {lane,row};
+        cell.lane=lane; cell.row=row;
+        cells.push(cell);
+      }
     }
     this.candidates=cells.length;
     return this.cachedCells = cells;

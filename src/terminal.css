@@ -608,7 +608,7 @@ h1,h2{
   transition:opacity .28s var(--ease),transform .38s var(--ease),visibility 0s
 }
 .drawer-tabs{
-  display:grid;grid-template-columns:1fr 1fr;gap:3px;
+  display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:3px;
   padding:3px;border-radius:8px;background:var(--seg-bg);
   margin-bottom:10px;flex:none
 }
@@ -620,6 +620,21 @@ h1,h2{
   background:var(--seg-active);color:var(--fg);font-weight:500;
   box-shadow:0 2px 8px -2px rgba(24,22,18,.12),0 0 0 1px var(--line)
 }
+#sound-volume{width:100%;height:16px;accent-color:var(--accent);cursor:pointer}
+#sound-volume:disabled{cursor:default;opacity:.45}
+.library-entry{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;
+  padding:14px 10px;text-align:left;border-bottom:1px solid var(--line);
+  font-size:14px;color:var(--fg);transition:background .2s var(--ease)
+}
+.library-entry span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.library-entry small,.library-group>small{font:11px/1.5 var(--code);color:var(--fg-muted);flex:none}
+.library-entry.active,.library-entry:hover{background:var(--accent-soft);color:var(--accent)}
+.library-group{margin-top:24px}
+.library-group>.library-note{font:12px/1.6 var(--code);letter-spacing:.09em;color:var(--accent)}
+.library-note,.library-status{color:var(--fg-muted);font-size:12px;line-height:1.75;margin:12px 8px}
+.library-status:empty{display:none}
+.library-status .library-entry{color:var(--accent)}
 .omni-providers{
   display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px;flex:none
 }
@@ -681,6 +696,7 @@ h1,h2{
 .result-row.active{background:var(--accent-soft)}
 .result-row.active .r-num,.result-row.active .r-title{color:var(--accent);font-weight:500}
 
+.omni-row>img{width:36px;height:36px;flex:none;border-radius:5px;object-fit:cover}
 .omni-info{
   flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;text-align:left
 }
@@ -721,16 +737,18 @@ h1,h2{
 
 /* Double-click unseal & disassembly transition into fullscreen lyrics */
 .lab[data-launching=true] .hud{pointer-events:none}
-.lab[data-launching=true] .hud :is(.top,.rail,.selected,.dossier,.step,.transport){
+.lab[data-launching=true] .hud :is(.top,.rail,.selected,.step,.transport){
   opacity:0;pointer-events:none;transition-delay:0s;transition-duration:.34s
 }
 .lab[data-launching=true] .hud .top{transform:translateY(-10px)}
-.lab[data-launching=true] .hud .selected,.lab[data-launching=true] .hud .dossier{transform:translateY(14px)}
+.lab[data-launching=true] .hud .selected{transform:translateY(14px)}
+/* Projection and opacity are already evaluated on the camera clock. */
+.lab[data-launching=true] .hud .dossier{transition:none}
 .lab[data-launching=true] .hud .transport{transform:translateY(12px)}
 .launch-veil{
   position:absolute;inset:0;z-index:12;pointer-events:none;
-  display:flex;align-items:flex-end;justify-content:center;
-  padding-bottom:clamp(42px,8vh,86px)
+  display:flex;align-items:flex-end;justify-content:flex-start;
+  padding:0 3.8% 5%
 }
 .launch-veil[hidden]{display:none}
 .launch-glow{
@@ -748,16 +766,14 @@ h1,h2{
 .launch-caption{
   position:relative;z-index:1;
   display:flex;align-items:center;gap:14px;max-width:min(460px,84%);
-  padding:11px 18px 11px 12px;border-radius:14px;
-  background:rgba(247,244,238,.95);
-  border:1px solid var(--line);border-left:2.5px solid var(--accent);
-  box-shadow:var(--shadow-lg);
-  opacity:0;transform:translateY(10px) scale(.98);
-  transition:opacity .36s var(--ease),transform .42s var(--ease);
-  will-change:opacity,transform
+  padding:4px 0 4px 14px;border-left:1px solid var(--fg-muted);
+  opacity:0;transform:translateX(-10px);
+  transition:opacity .22s ease,transform .38s var(--ease)
 }
-.lab.night .launch-caption{background:rgba(22,26,24,.94)}
-.launch-caption[data-visible=true]{opacity:1;transform:translateY(0) scale(1)}
+@container (width < 1200px){
+  .launch-veil{align-items:flex-start;padding-top:5%}
+}
+.launch-caption[data-visible=true]{opacity:1;transform:none}
 .launch-caption img{
   width:42px;height:42px;border-radius:8px;object-fit:cover;flex:none;
   box-shadow:0 4px 14px -4px rgba(0,0,0,.28)
@@ -806,8 +822,25 @@ h1,h2{
 .viewer-surface button{padding:7px 14px;border-radius:6px;font-size:13px;letter-spacing:.05em;color:var(--fg-muted)}
 .viewer-surface button:hover{color:var(--fg);background:var(--surface-hover)}
 .viewer-surface button[aria-pressed=true]{background:var(--fg);color:var(--bg)}
-.viewer-footer{bottom:112px;left:4%;right:4%}
-.viewer-state{bottom:84px;font-family:var(--code);letter-spacing:.12em}
+/* Leave Folia's centred player and its full hover target clear. */
+.model-viewer .viewer-footer{
+  left:4%;right:4%;bottom:56px;
+  display:grid;grid-template-columns:max-content 1fr max-content
+}
+.model-viewer .viewer-actions{grid-column:1}
+.model-viewer .viewer-actions button{
+  min-width:clamp(112px,9.5cqw,130px);padding:10px 14px;font-size:14px;white-space:nowrap
+}
+.model-viewer .viewer-reset{
+  grid-column:3;justify-self:end;width:auto;padding:10px 0 10px 12px
+}
+.model-viewer .viewer-help{
+  position:absolute;top:calc(100% + 10px);right:0;width:auto;justify-content:flex-end
+}
+.model-viewer .viewer-state{
+  left:4%;bottom:28px;transform:none;line-height:18px;
+  font-family:var(--code);letter-spacing:.12em
+}
 .viewer-actions{color:#222720;border-radius:10px;overflow:hidden;border:1px solid var(--line-strong);box-shadow:var(--shadow)}
 .viewer-actions button{font-family:var(--body);font-weight:450;letter-spacing:.05em}
 .lab .viewer-actions button[aria-pressed=true]{color:#f9f6ee;background:#2f352d}
@@ -827,8 +860,7 @@ h1,h2{
   .top{gap:10px}.rail{display:none}.dossier{left:48%;right:9%}
   .viewer-header{top:20px;left:25px}.viewer-heading{margin-left:20px}
   .viewer-parts,.viewer-help{display:none}
-  .viewer-footer{left:4%;right:4%;bottom:100px}
-  .viewer-actions button{padding:10px 14px;min-width:128px}
+
   .selected{max-width:72%}
 }
 @container (width < 810px){
@@ -958,11 +990,11 @@ h1,h2{
   display:flex;flex-direction:column;align-items:flex-start;
   position:absolute;left:50%;right:4%;top:43.5%;transform:translateY(-50%);
   pointer-events:none;
-  text-shadow:0 1px 14px rgba(236,233,227,.82),0 0 28px rgba(236,233,227,.55);
+  text-shadow:0 1px 0 rgb(var(--mist)/.38);
   transition:opacity .32s var(--ease),transform .38s var(--ease)
 }
-.lab[data-ui=pv].night .pv-focus{
-  text-shadow:0 1px 14px rgba(14,18,16,.88),0 0 28px rgba(14,18,16,.6)
+.lab[data-ui=pv] .pv-focus :is(.pv-crumb,.pv-meta p){
+  color:var(--ink);font-weight:550
 }
 .lab[data-ui=pv] .pv-crumb{
   display:flex;align-items:center;gap:10px;
@@ -1053,9 +1085,7 @@ h1,h2{
   font-style:normal;font:400 clamp(14px,1.1cqw,19px)/1 var(--code);color:var(--fg-muted)
 }
 
-/* Split bottom wings: left wing anchored near index, right wing anchored near signature,
- * leaving a wide center sanctuary so Folia's native capsule expands/collapses freely without accidental hover.
- */
+/* Keep the two navigation groups anchored to the full-width HUD. */
 .lab[data-ui=pv] .pv-nav:not([hidden]){
   display:block;position:absolute;inset:auto 0 0 0;height:0;z-index:4;
   pointer-events:none;
@@ -1078,8 +1108,7 @@ h1,h2{
   border-left:1px solid var(--line-strong);padding-left:18px
 }
 .lab[data-ui=pv] .pv-col-nav{
-  right:calc(3.8% + clamp(184px,13cqw,218px));
-  border-right:1px solid var(--line-strong);padding-right:18px
+  right:3.15%;padding:0
 }
 .lab[data-ui=pv] .pv-nav button{
   width:28px;height:28px;border-radius:4px;
@@ -1168,16 +1197,276 @@ h1,h2{
 
 @container (width < 1260px){
   .lab[data-ui=pv] .pv-powered{display:none}
-  .lab[data-ui=pv] .pv-col-nav{right:3.8%;border-right:0;padding-right:0}
+  .lab[data-ui=pv] .pv-col-nav{right:3.8%}
+}
+@container (width < 1360px){
   .lab[data-ui=pv] .pv-ticks{display:none}
 }
+@container (width < 1200px){
+  .lab[data-ui=pv] .pv-counter:not([hidden]){bottom:74px}
+  .lab[data-ui=pv] .pv-row-nav{left:3.8%;border:0;padding:0}
+  .lab[data-ui=pv] .pv-col-nav{gap:6px}
+  .lab[data-ui=pv] .pv-col-label span{max-width:112px}
+  .model-viewer .viewer-actions button{min-width:0;padding:10px 12px;font-size:13px}
+  .model-viewer .viewer-actions button span{margin-right:5px}
+  .viewer-help{display:none}
+}
+@container (width < 1050px){
+  .model-viewer .viewer-actions{flex-direction:column}
+}
 @container (width < 960px){
-  .lab[data-ui=pv] .pv-focus:not([hidden]){left:44%}
+  /* Compact Folia can expand to almost the entire window width. */
+  .model-viewer .viewer-footer{bottom:202px}
+  .model-viewer .viewer-state{bottom:172px}
+  .model-viewer .viewer-actions{flex-direction:row}
+  .lab[data-ui=pv] .pv-counter:not([hidden]){bottom:172px}
+  .lab[data-ui=pv] .pv-row-nav{left:calc(3.8% + 150px);bottom:172px}
+  .lab[data-ui=pv] .pv-col-nav{bottom:172px}
+  .lab[data-ui=pv] .pv-focus:not([hidden]){left:44%;top:clamp(35%,100% - 328px,43.5%)}
   .lab[data-ui=pv] .pv-col-label span{display:none}
   .lab[data-ui=pv] .dossier{left:46%;right:4%}
 }
 @container (width < 760px){
   .lab[data-ui=pv] .pv-nav:not([hidden]){display:none}
-  .lab[data-ui=pv] .pv-focus:not([hidden]){left:6%;right:6%;top:38%}
+  .lab[data-ui=pv] .pv-focus:not([hidden]){left:6%;right:6%;top:clamp(35%,100% - 338px,38%)}
   .lab[data-ui=pv] .pv-meta{max-width:100%}
+}
+
+/* The film leaves the upper and lower margins in diffuse studio light.
+   Keep these layers behind the labels so small text remains readable. */
+.lab[data-ui=pv]{--mist:239 232 227;--ink:#191716}
+.lab[data-ui=pv].night{--mist:20 26 29;--ink:#f3f1ed}
+.lab[data-ui=pv] .rhine-scene:after{
+  content:"";position:absolute;inset:0;pointer-events:none;z-index:1;
+  background:linear-gradient(to bottom,rgb(var(--mist)/.98),rgb(var(--mist)/.76) 14%,transparent 40%,transparent 65%,rgb(var(--mist)/.32) 80%,rgb(var(--mist)/.97) 97%),
+    radial-gradient(ellipse 71% 66% at 47% 53%,transparent 32%,rgb(var(--mist)/.16) 63%,rgb(var(--mist)/.92) 100%);
+  transition:opacity .7s ease
+}
+.lab[data-ui=pv].detail .rhine-scene:after{opacity:.24}
+.lab[data-ui=pv].scanning .rhine-scene:after{opacity:.82}
+.lab[data-ui=pv] .rhine-inspection-text{color:var(--ink);font-family:Arial,sans-serif;letter-spacing:-.02em}
+.lab[data-ui=pv] .rhine-inspection-text strong{display:inline;font:inherit}
+.lab[data-ui=pv] .rhine-inspection-lines{stroke-width:1.3}
+.lab[data-ui=pv] .pv-detail-left{transition:opacity .3s}
+.lab[data-ui=pv].scanning .pv-detail-left{opacity:0;visibility:hidden}
+.lab[data-ui=pv].scanning .dossier{pointer-events:none}
+#skip-scan{display:none}
+.lab[data-ui=pv].scanning:not([data-launching=true]) #skip-scan{
+  position:absolute;bottom:8%;left:4%;display:flex;align-items:center;gap:12px;
+  font:500 13px var(--body);color:var(--ink);padding:8px 0;border-bottom:1px solid currentColor
+}
+.lab[data-ui=pv].scanning #skip-scan:hover{color:var(--accent)}
+.lab[data-ui=pv] .pv-file-row{position:relative;color:var(--ink);letter-spacing:.01em;
+  font:700 clamp(16px,1.48cqw,27px)/1.3 Arial,sans-serif;padding:.64em .86em}
+.lab[data-ui=pv] .pv-file-row:before,.lab[data-ui=pv] .pv-file-row:after{
+  content:"";position:absolute;top:0;bottom:0;width:5px;
+  background:linear-gradient(var(--ink) 5px, transparent 5px calc(100% - 5px), var(--ink) calc(100% - 5px))
+}
+.lab[data-ui=pv] .pv-file-row:before{left:0}
+.lab[data-ui=pv] .pv-file-row:after{right:0}
+.lab[data-ui=pv] .pv-rule{margin:10px 0 12px;width:calc(100% + 4cqw)}
+.lab[data-ui=pv] .pv-rule span{margin:0;background:color-mix(in srgb,var(--ink) 56%,transparent)}
+.lab[data-ui=pv] .pv-rule :is(small,.pv-sq){display:none}
+.lab[data-ui=pv] .pv-crumb{padding-left:1.35em}
+.lab[data-ui=pv] .brand-pv{gap:0;color:var(--ink)}
+.lab[data-ui=pv] .brand-pv strong{font:700 clamp(22px,2.34cqw,43px)/1 Arial,sans-serif;letter-spacing:-.035em;color:inherit}
+.lab[data-ui=pv] .brand-pv small{font:600 clamp(9px,.975cqw,18px)/1.1 Arial,sans-serif;letter-spacing:.01em;color:inherit}
+.lab[data-ui=pv] .brand-pv em{font:400 clamp(16px,1.87cqw,35px)/1.15 Arial,sans-serif;letter-spacing:-.005em;color:inherit}
+.lab[data-ui=pv] .brand-pv em b{letter-spacing:.02em}
+.lab[data-ui=pv] .dossier{backdrop-filter:none;background:linear-gradient(105deg,rgb(var(--mist)/.93),rgb(var(--mist)/.47));border-top:1px solid var(--ink)}
+.model-viewer:focus{outline:none}
+@container (width > 950px){
+  .lab[data-ui=pv] .top{inset:6% 3.15% auto}
+  .lab[data-ui=pv] .pv-powered{right:3.15%}
+  .lab[data-ui=pv] .pv-detail-left:not([hidden]){bottom:4%}
+}
+@media(prefers-reduced-motion:reduce){.lab[data-ui=pv] .rhine-scene:after{transition:none}}
+.viewer-studies{
+  position:absolute;left:4%;top:calc(21% + 54px);display:flex;gap:12px;z-index:3
+}
+.viewer-studies button{padding:6px 1px;border-bottom:1px solid var(--line-strong);font:500 13px var(--body);color:var(--fg)}
+.viewer-studies button:hover,.viewer-studies button[aria-pressed=true]{color:var(--accent);border-color:currentColor}
+.model-viewer:not([data-study=case]) .viewer-surface{visibility:hidden}
+.model-viewer:not([data-study=case]) .viewer-studies{top:15%}
+.model-viewer:not([data-study=case]) .viewer-actions button[data-viewer=assemble]{background:var(--glass-strong);color:var(--fg)}
+@container(width<840px){.viewer-studies{top:calc(21% + 46px)}.viewer-studies button{font-size:11px}}
+
+.viewer-canvas canvas:focus{outline:0}
+@container (width < 400px){
+  .model-viewer .viewer-actions{flex-direction:column}
+}
+.model-viewer:not([data-study=case]) .viewer-heading h2{font-size:17px;margin:1px 0;max-width:36cqw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.model-viewer:not([data-study=case]) .viewer-heading p{display:none}
+.model-viewer:not([data-study=case]) .viewer-header{top:2.6%}
+.lab[data-ui=pv] .pv-actions button{color:var(--ink)}
+.lab[data-ui=pv] .pv-actions button:hover{color:var(--accent)}
+.lab[data-ui=pv] .pv-actions button:focus-visible{outline:1px solid var(--accent)}
+.lab[data-ui=pv] .pv-actions button.pv-play-btn{color:var(--fg)}
+
+/* In portrait the camera centers the case above the dossier. Reserve the
+   lower strip for the file label and keep the actions in the same column. */
+@container (aspect-ratio < 1.05){
+  .lab[data-ui=pv] .dossier{
+    top:53%;bottom:auto;left:5%;right:5%;max-height:33%;padding:14px 18px;
+    background:rgb(var(--mist)/.92)
+  }
+  .lab[data-ui=pv] .pv-detail-left:not([hidden]){
+    bottom:3%;left:5%;right:5%;flex-direction:row;align-items:center;gap:14px
+  }
+  .lab[data-ui=pv] .pv-detail-left button{margin:0 0 0 auto}
+  .lab[data-ui=pv] .pv-detail-left small{display:none}
+}
+
+/* 1278 × 720 film coordinates. Keep the actual hit targets and keyboard focus. */
+.lab[data-ui=pv] :is(.tools,.pv-meta,.pv-crumb,.pv-actions,.pv-nav,.pv-counter,#skip-scan){
+  transition:opacity .44s var(--ease)
+}
+.lab[data-ui=pv].film-frame :is(.tools,.pv-meta,.pv-crumb,.pv-actions,.pv-nav,.pv-counter,#skip-scan){
+  opacity:0;pointer-events:none
+}
+.lab[data-ui=pv] .pv-powered,
+.lab[data-ui=pv].detail .pv-powered{
+  font:400 clamp(9px,.93cqw,17px)/1 Arial,sans-serif;
+  letter-spacing:.02em;bottom:max(80px,10.25%);color:var(--ink)
+}
+.lab[data-ui=pv] .pv-powered i{background:var(--ink)}
+.lab[data-ui=pv] .pv-powered b{color:var(--ink)}
+@container (width >= 960px){
+  .lab[data-ui=pv] .top{top:10.6%}
+  .lab[data-ui=pv] .brand-pv strong{font-size:2.57cqw;letter-spacing:-.025em}
+  .lab[data-ui=pv] #brand .brand-pv small{font:600 1.02cqw/1 Arial,sans-serif;letter-spacing:.016em;margin:0;color:inherit}
+  .lab[data-ui=pv] #brand{opacity:1}
+  .lab[data-ui=pv] .brand-pv em{font:400 1.98cqw/1.05 Arial,sans-serif;letter-spacing:0}
+  /* Keep the action row above the expanded player in shallow windows. */
+  .lab[data-ui=pv] .pv-focus:not([hidden]){top:clamp(41%,100% - 240px - 4cqw,55.8%);left:49%}
+  .lab[data-ui=pv] .pv-file-row{font-size:1.45cqw;padding:1.72cqw 1.57cqw;gap:.35em;letter-spacing:.054em}
+  .lab[data-ui=pv] .pv-file-prefix:after{
+    content:"";position:absolute;left:-26cqw;top:0;bottom:0;width:6px;
+    background:linear-gradient(var(--ink) 6px,transparent 6px calc(100% - 6px),var(--ink) calc(100% - 6px))
+  }
+  .lab[data-ui=pv] .pv-rule{margin-top:1.15cqw}
+  .lab[data-ui=pv] .pv-rule span{background:color-mix(in srgb,var(--ink) 73%,transparent)}
+  .lab[data-ui=pv] .pv-file-row:before,.lab[data-ui=pv] .pv-file-row:after{width:6px}
+  .lab[data-ui=pv] .pv-focus:after{
+    content:"";position:absolute;left:-45cqw;top:calc(1.2em + 8px);width:6px;height:5.12cqw;
+    background:linear-gradient(var(--ink) 6px,transparent 6px calc(100% - 6px),var(--ink) calc(100% - 6px))
+  }
+  .lab[data-ui=pv] .dossier{top:49%}
+}
+/* Keep the frame lighting continuous when the controls wake up. */
+.lab[data-ui=pv]:not(.night):is(.film-frame,:not(.detail)) .rhine-scene:after{
+  background:linear-gradient(180deg,#ece6e2 0%,rgb(236 230 226/.25) 12%,transparent 30%,transparent 82%,rgb(236 230 226/.1) 85%,#ece6e2 96%),
+    radial-gradient(ellipse 39% 37% at 9% 15%,#ece6e2 16%,transparent 87%),
+    radial-gradient(ellipse 29% 36% at 0% 65%,rgb(236 230 226/.34),transparent 96%),
+    radial-gradient(ellipse 63% 67% at 46% 56%,transparent 48%,rgb(236 230 226/.24) 78%,#ece6e2 100%)
+}
+.lab[data-ui=pv].film-frame.scanning .rhine-scene:after{opacity:.38}
+.lab[data-ui=pv].film-frame .hud{background:transparent}
+.lab[data-ui=pv].film-frame .mood-veil{opacity:0}
+.lab[data-ui=pv].film-frame:not(.night){--ink:#100f0e}
+.lab[data-ui=pv] .rhine-scene:before{
+  content:"";position:absolute;inset:0;z-index:1;pointer-events:none;
+  background:radial-gradient(ellipse 73% 65% at 48% 54%,transparent 61%,rgb(var(--mist)) 100%);
+  opacity:0;transition:opacity .55s ease
+}
+.lab[data-ui=pv].film-frame:not(.scanning) .rhine-scene:before{opacity:1}
+.model-viewer:not([data-study=case]) :is(.viewer-header,.viewer-footer,.viewer-studies,.viewer-state){transition:opacity .45s ease}
+.study-clean .model-viewer:not([data-study=case]) :is(.viewer-header,.viewer-footer,.viewer-studies,.viewer-state),
+.lab[data-ui=pv].film-frame :is(.tools,.pv-actions,.pv-nav) button{pointer-events:none}
+.study-clean .model-viewer:not([data-study=case]) :is(.viewer-header,.viewer-footer,.viewer-studies,.viewer-state){opacity:0}
+@media (prefers-reduced-motion:reduce){
+  .lab[data-ui=pv] :is(.tools,.pv-meta,.pv-crumb,.pv-actions,.pv-nav,.pv-counter,#skip-scan){transition:none}
+}
+
+/* 01:35–03:27. The registration line and section plate stay in screen
+   coordinates while the record travels with the actual glass surface. */
+.loop-caption{position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .6s;font:1.12cqw/1 Arial;padding:6% 4%}
+.loop-caption strong,.loop-caption small{display:block}
+.loop-caption strong{font-size:2cqw}
+.loop-caption small{font-size:.78cqw}
+.loop-caption svg{position:absolute;inset:0;width:100%;height:100%;fill:currentColor}
+.loop-caption path{stroke:currentColor;stroke-width:1.2;fill:none;stroke-dasharray:1150;stroke-dashoffset:1150;transition:stroke-dashoffset 2s ease}
+.loop-caption b{position:absolute;top:42%;left:5%;font-size:.88cqw;background:var(--fg);color:var(--bg);padding:.23em .54em}
+.loop-caption em{position:absolute;bottom:9%;right:4%;font:600 .76cqw Arial}
+.study-clean .model-viewer[data-study=infinity].crossing .loop-caption{opacity:1}
+.study-clean .model-viewer[data-study=infinity].crossing path{stroke-dashoffset:0}
+.lab.profile .pv-focus[inert]{opacity:var(--focus-out,0);transition:none}
+.lab.profile .pv-focus[inert] :is(.pv-crumb,.pv-meta,.pv-actions){visibility:hidden}
+.lab.profile .pv-focus[inert] .pv-rule{transform-origin:right;transform:scaleX(var(--focus-out,0))}
+.section-axis{display:none}
+.lab.filing[data-ui=pv] :is(.pv-focus,.pv-counter,.pv-nav){opacity:var(--focus-out,0);transition:none;pointer-events:none}
+.lab.filing[data-ui=pv] :is(.pv-focus,.pv-nav) button{pointer-events:none}
+.lab.filing[data-ui=pv] .rhine-scene:before{opacity:var(--focus-out,0)}
+:is(.profile,.filing) .section-axis{display:block;opacity:var(--section-axis,0);position:absolute;inset:0;pointer-events:none;color:var(--ink)}
+.section-axis:before{content:"";position:absolute;top:0;bottom:0;left:22.35%;width:1px;background:currentColor;opacity:.65}
+.section-axis i{position:absolute;left:21.52%;top:18%;width:1.7%;height:2%;background:#cdf522;transform:translateY(calc(1800% * var(--section-index,0)))}
+.section-axis small{position:absolute;top:36%;left:2.35%;font:600 .53cqw Arial;letter-spacing:.04em;border-block:1px solid;padding:4px 0}
+.section-axis:after{content:"";position:absolute;top:38%;height:27%;width:.62%;background:currentColor;opacity:.9}
+.section-badge{
+  position:absolute;left:14%;width:20.8%;top:37.5%;aspect-ratio:1.39;max-height:31%;
+  display:flex;align-items:center;justify-content:center;flex-direction:column;
+  color:#fafaf6;overflow:hidden;isolation:isolate;background:linear-gradient(151deg,#222e29,#08100f 42%,#1c2522 78%,#080e0e);
+  transform:translateX(calc(275% * var(--section-travel,0)))
+}
+.section-badge:before{content:"∞";position:absolute;z-index:-1;opacity:.06;font:italic 28cqw/1 Georgia;transform:rotate(-24deg)}
+.section-badge:after{content:"";position:absolute;width:.84cqw;aspect-ratio:1;right:4%;top:5%;background:#ccc9c2;border-radius:50%}
+.section-badge strong{font:700 5.38cqw/.96 Arial;letter-spacing:-.09em;padding-right:.08em}
+.section-badge span{font:500 .81cqw/1 Arial;letter-spacing:.07em}
+.lab.profile[data-ui=pv] .dossier{
+  inset:0 auto auto 0;width:1000px;height:740px;max-height:none;overflow:visible;
+  padding:0;transform-origin:0 0;transform:var(--profile-plane);background:none;border:0;
+  pointer-events:none;box-shadow:none;--paper:rgb(255 255 253/.9);--print:#101310
+}
+.lab.profile.night .dossier{--paper:rgb(34 42 43/.93);--print:#f8f7ed}
+.lab.profile .dossier .index,.lab.profile #name,.lab.profile #by,.lab.profile .record div,
+.lab.profile .personal-box,.lab.profile .dossier .actions{position:absolute;left:51%;width:43%;margin:0}
+.lab.profile .dossier .index{top:17%;gap:16px;line-height:1}
+.lab.profile .index #serial{background:var(--print);color:var(--paper);font:600 17px Arial;padding:4px 12px}
+.lab.profile #phase{color:var(--print);font:500 13px Arial}
+.lab.profile #name,.lab.profile #by{pointer-events:auto;padding:9px 16px;color:var(--print);background:var(--paper);letter-spacing:.005em}
+.lab.profile #name{
+  top:22%;background:var(--print);color:var(--paper);font:500 32px/1.18 var(--body);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:none
+}
+.lab.profile #by{top:29.55%;font:650 27px/1.36 var(--body);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lab.profile .record{display:contents}
+.lab.profile .record img,.lab.profile .record:before{
+  position:absolute;width:47%;height:auto;aspect-ratio:1;left:9%;top:9%;border:0;border-radius:0;
+  box-shadow:11px 2px 0 rgb(71 58 45/.1),0 12px 29px rgb(47 37 26/.09);z-index:-1
+}
+.lab.profile .record:not(:has(img:not([hidden]))):before{
+  content:"∞";display:grid;place-content:center;font:220px Georgia;color:#fafaf7;
+  background:linear-gradient(125deg,#8c9993,#c8c8be 52%,#847b6c)
+}
+.lab.profile .record div{top:40%;padding:15px 16px;background:var(--paper);color:var(--print)}
+.lab.profile .record small{font:500 14px/1.18 var(--code);letter-spacing:.05em}
+.lab.profile .record strong{font:500 23px/1.25 var(--body);white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.lab.profile .personal-box{top:57%;padding:14px 16px;pointer-events:auto;background:var(--paper);max-height:148px;overflow:auto;gap:12px}
+.lab.profile .personal-box :is(.vault-label,.vault-eq-val,.vault-clear){font-size:16px}
+.lab.profile .personal-box .vault-label{width:85px}
+.lab.profile .personal-box .swatches button{width:26px;height:26px}
+.lab.profile .dossier .actions{top:80%;left:11%;width:83%;gap:10px;justify-content:flex-end}
+.lab.profile .dossier[inert] :is(button,#name,#by,.personal-box){pointer-events:none}
+.lab.profile .dossier .actions button{height:53px;padding:0 22px;font-size:19px;pointer-events:auto}
+.lab.profile .dossier .actions button .ico{width:18px;height:18px}
+.lab.profile .dossier .actions #collapse{margin-right:auto}
+.lab.profile .dossier .actions #listen{padding-inline:32px}
+.lab.profile .dossier:not([inert]) :is(#name,#by,.record div,.personal-box,.actions){animation:plate-print .54s var(--ease) backwards}
+.lab.profile .dossier:not([inert]) #by{animation-delay:.07s}
+.lab.profile .dossier:not([inert]) .record div{animation-delay:.14s}
+.lab.profile .dossier:not([inert]) .personal-box{animation-delay:.21s}
+.lab.profile .dossier:not([inert]) .actions{animation-delay:.28s}
+@keyframes plate-print{from{clip-path:inset(0 100% 0 0);transform:translateX(36px)}to{clip-path:inset(0);transform:none}}
+.lab.profile[data-ui=pv] .pv-detail-left:not([hidden]){bottom:9%;left:3%}
+.lab.profile .pv-detail-left :is(small,button){display:none}
+.lab.profile .pv-detail-no{font:700 1.1cqw/1 Arial}
+.lab.profile .pv-detail-no:before{content:"";display:inline-block;width:2cqw;height:.68cqw;margin-right:1cqw;background:currentColor}
+.lab.profile[data-ui=pv]:not(.study-still) .top{top:4.2%}
+.lab.filing[data-ui=pv] .top{transition:top .62s var(--ease),opacity .32s ease}
+.lab.profile .tools{transition:opacity .36s}
+.lab.profile.study-still .tools{opacity:0;pointer-events:none}
+.lab.profile.study-still .tools button{pointer-events:none}
+.lab:is(.profile,.filing)[data-ui=pv] .rhine-scene:after{opacity:calc(.38 - .33 * var(--section-axis,0))}
+@media(prefers-reduced-motion:reduce){
+  .lab.profile .section-axis *,.lab.profile .dossier:not([inert]) :is(#name,#by,.record div,.personal-box,.actions){animation:none}
 }

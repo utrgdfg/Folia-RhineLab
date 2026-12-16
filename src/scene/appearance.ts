@@ -3,14 +3,46 @@ import * as THREE from "three";
 import { glassRevealGLSL, frostedTransmissionGLSL, FROSTED_ROUGHNESS } from "./glass-reveal";
 import { internalOpticsFragment } from "./internal-optics";
 import { themeMaterial } from "./theme-material";
+import type {ResinLight} from "./resin";
 
 type Surface = THREE.MeshPhysicalMaterial;
+// transmission, roughness, thickness, IOR, clearcoat, attenuation distance
+const glassProfiles = {
+  classic: [[.78,.28,.12,1.46,.30,2], [.93,.285,.255,1.46,.32,1.65], [.985,.025,.018,1.46,.000001,8]],
+  clear:   [[.91,.15,.08,1.42,.43,4], [.96,.20,.08,1.42,.43,4], [.995,.018,.012,1.42,.32,10]],
+  frost:   [[.69,.44,.24,1.40,.16,1.4], [.81,.56,.22,1.40,.18,1.6], [.94,.085,.045,1.40,.20,5]],
+  crystal: [[.86,.18,.29,1.68,.66,1.6], [.94,.29,.25,1.68,.68,2], [.99,.035,.075,1.68,.6,7]],
+} as const;
+export type GlassStyle = keyof typeof glassProfiles;
+function glassValues(mat: Surface, values: readonly number[]) {
+  [mat.transmission,mat.roughness,mat.thickness,mat.ior,mat.clearcoat,mat.attenuationDistance] = values;
+}
 type Palette = { high: Surface; low?: Surface };
 
 // The array and selected file share geometry. Morph their surface properties
 // on one mesh so transparent shells never overlap during a quality change.
 export class CardAppearance {
   private palettes = new Map<string, Palette>();
+  private glass: (typeof glassProfiles)[GlassStyle] = glassProfiles.classic;
+  private glassRoughness = {value:new THREE.Vector3(.28,FROSTED_ROUGHNESS,.025)};
+  setGlass(style: GlassStyle, soft: boolean, refined: boolean) {
+    const palette = this.palettes.get("Frosted_Polymer");
+    if (!palette?.low) return;
+    this.glass = glassProfiles[style] ?? glassProfiles.classic;
+    const [array, focus, clear] = this.glass;
+    glassValues(palette.low, array);
+    glassValues(palette.high, focus);
+    if (refined && style === "classic") {
+      palette.low.thickness = .28;
+      palette.low.attenuationDistance = 1.2;
+    }
+    if (soft) {
+      palette.low.roughness += .06;
+      palette.low.clearcoat *= .8;
+    }
+    palette.low.clearcoatRoughness = soft ? .38 : .25;
+    this.glassRoughness.value.set(palette.low.roughness, focus[1], clear[1]);
+  }
   disposeSources(alreadyDisposed: ReadonlySet<THREE.Material> = new Set()) {
     const sources = new Set<THREE.Material>();
     for (const palette of this.palettes.values()) {
@@ -25,7 +57,7 @@ export class CardAppearance {
     this.palettes.set(name, { high, low });
   }
 
-  prepare(group: THREE.Group) {
+  prepare(group: THREE.Group,resin?:ResinLight) {
     for (const child of group.children) {
       if (!(child instanceof THREE.Mesh) || !child.material) continue;
       const mesh = child;
@@ -44,6 +76,8 @@ export class CardAppearance {
         mesh.renderOrder = mat.userData.opticalOrder;
       mesh.userData.appearance = amount;
       mesh.userData.glassClarity = clarity;
+      const profile=mesh.userData.profile={value:0};
+      const inspectionFrost=mesh.userData.inspectionFrost={value:0};
       mat.onBeforeCompile = (shader) => {
         if (mat.userData.opticalOrder)
           shader.fragmentShader = internalOpticsFragment(shader.fragmentShader);
@@ -53,6 +87,10 @@ export class CardAppearance {
           "uniform float archiveQuality;\nuniform float archiveClarity;\n" +
           shader.fragmentShader;
         if (name === "Frosted_Polymer") {
+          shader.uniforms.archiveProfile=profile;
+          shader.uniforms.inspectionFrost=inspectionFrost;
+          shader.uniforms.archiveGlass = this.glassRoughness;
+          shader.fragmentShader = "uniform float archiveProfile,inspectionFrost; uniform vec3 archiveGlass;\n" + shader.fragmentShader;
           shader.vertexShader =
             "varying float vArchiveHeight;\nvarying vec2 vArchiveProjectedAxis;\n" + shader.vertexShader;
           shader.vertexShader = shader.vertexShader.replace(
@@ -71,7 +109,7 @@ export class CardAppearance {
             "#include <transmission_pars_fragment>",
             frostedTransmissionGLSL + "\n" + THREE.ShaderChunk.transmission_pars_fragment.replace(
               "float lod = log2( transmissionSamplerSize.x ) * applyIorToRoughness( roughness, ior );",
-              "float lod = archiveTransmissionLod(roughness, ior, transmissionSamplerSize);",
+              "float lod = archiveTransmissionLod(roughness, ior, transmissionSamplerSize) + inspectionFrost * 1.06 * (1. - glassRevealAtHeight(archiveClarity, vArchiveHeight));",
             ),
           );
           shader.fragmentShader = shader.fragmentShader.replace(
@@ -80,7 +118,7 @@ export class CardAppearance {
           );
           shader.fragmentShader = shader.fragmentShader.replace(
             "#include <roughnessmap_fragment>",
-            `#include <roughnessmap_fragment>\nroughnessFactor = mix(mix(0.28, ${FROSTED_ROUGHNESS}, archiveQuality), 0.025, glassRevealAtHeight(archiveClarity, vArchiveHeight));`,
+            `#include <roughnessmap_fragment>\nroughnessFactor = mix(mix(archiveGlass.x, archiveGlass.y, archiveQuality), archiveGlass.z, glassRevealAtHeight(archiveClarity, vArchiveHeight));`,
           );
         } else if (!palette.low) {
           // Stable screen-space coverage adds internal geometry without an
@@ -94,7 +132,7 @@ export class CardAppearance {
       mat.customProgramCacheKey = () =>
         `archive-surface-clarity-${name}-${Boolean(palette.low)}`;
       mesh.userData.subduedIndex = { value: 0 };
-      mesh.userData.themeAmount = themeMaterial(mat, name, false, mesh.userData.subduedIndex);
+      mesh.userData.themeAmount = themeMaterial(mat, name, false, mesh.userData.subduedIndex,resin);
     }
   }
 
@@ -117,19 +155,22 @@ export class CardAppearance {
           palette.high[key],
           quality,
         );
+      const clear = this.glass[2];
+      mat.ior = clear[3];
+      mat.clearcoat = THREE.MathUtils.lerp(THREE.MathUtils.lerp(palette.low?.clearcoat ?? 0, palette.high.clearcoat, quality), clear[4], clarity);
       mat.thickness = THREE.MathUtils.lerp(
         baseline("thickness"),
-        0.018,
+        clear[2],
         clarity,
       );
       mat.transmission = THREE.MathUtils.lerp(
         baseline("transmission"),
-        0.985,
+        clear[0],
         clarity,
       );
       mat.attenuationDistance = THREE.MathUtils.lerp(
         baseline("attenuationDistance"),
-        8,
+        clear[5],
         clarity,
       );
     });
@@ -142,7 +183,7 @@ export class CardAppearance {
     });
   }
 
-  apply(group: THREE.Group, value: number) {
+  apply(group: THREE.Group, value: number, detail=1) {
     for (const child of group.children) {
       if (!(child instanceof THREE.Mesh) || !child.material) continue;
       const mesh = child;
@@ -157,7 +198,11 @@ export class CardAppearance {
       const { high, low } = palette;
       if (!low) continue;
       const mat = mesh.material as Surface;
-      mat.color.copy(low.color).lerp(high.color, value);
+      // Match the instanced film during the handover. Tint the backing
+      // progressively only once the open case has its own optical layer.
+      const tint=mesh.userData.surface==="Optical_Diffuser"
+        ? value*THREE.MathUtils.smoothstep(detail,.32,.8) : value;
+      mat.color.copy(low.color).lerp(high.color, tint);
       if (
         mat.attenuationColor &&
         low.attenuationColor &&

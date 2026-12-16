@@ -14,7 +14,22 @@ export function createArchiveLighting(
   renderer.toneMappingExposure = refined ? 1.0 : 1.05;
   const pmrem = new THREE.PMREMGenerator(renderer);
   const room = new RoomEnvironment();
-  const envTarget = pmrem.fromScene(room, 0.04);
+  // Long stripboxes, photographed once by the environment camera. A narrow
+  // negative fill beside the key outlines the bevel when the case rotates.
+  const box = new THREE.BoxGeometry(1,1,1);
+  function softbox(x:number,y:number,z:number,w:number,h:number,d:number,power:number){
+    const mat = new THREE.MeshBasicMaterial({toneMapped:false});
+    mat.color.setRGB(power,power*.956,power*.89);
+    const screen = new THREE.Mesh(box,mat);
+    screen.position.set(x,y+3.5,z);
+    screen.scale.set(w,h,d);
+    room.add(screen);
+  }
+  softbox(-4.7,1.8,6.5,.44,10,.12,32);
+  softbox(-3.8,1.8,6.5,1.3,10,.12,.018);
+  softbox(4,3.4,-7,8,.32,.1,38);
+  softbox(6.4,1,2,.1,8,.92,12);
+  const envTarget = pmrem.fromScene(room, 0.022);
   scene.environment = envTarget.texture;
   scene.userData.environmentTarget = envTarget;
   room.dispose();
@@ -24,18 +39,18 @@ export function createArchiveLighting(
     new THREE.HemisphereLight(
       "#fffaf5",
       refined ? "#b49b80" : "#b4a18c",
-      refined ? 0.5 : 0.65,
+      refined ? 0.45 : 0.39,
     ),
   );
   const key = new THREE.DirectionalLight(
     refined ? "#fff4e5" : "#fff7ed",
-    refined ? 1.7 : 1.4,
+    refined ? 1.7 : 1.68,
   );
   key.position.set(
-    ...((refined ? [-8, 14, 4] : [-6, 14, -5]) as [number, number, number]),
+    ...((refined ? [-8, 14, 4] : [-9, 10, -8]) as [number, number, number]),
   );
-  const fill = new THREE.DirectionalLight("#ffffff", refined ? 0.3 : 0.6);
-  fill.position.set(7, 8, -10);
+  const fill = new THREE.DirectionalLight("#fff1df", refined ? 0.3 : 0.34);
+  fill.position.set(4, 3, 10);
   scene.add(key, fill);
   return key;
 }

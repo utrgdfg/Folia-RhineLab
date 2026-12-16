@@ -3,6 +3,13 @@ export const smooth = (t: number) => {
   t = Math.max(0, Math.min(1, t));
   return t * t * t * (10 + t * (-15 + 6 * t));
 };
+// Withdraw the outside fasteners before the cover, and the cover before
+// the optical laminate. Reversing at any point retraces the same path.
+export function layerTravel(progress:number, depth:number) {
+  const delay=depth>2 ? 0 : depth>1.2 ? .105 : depth>.3 ? .295 :
+    depth < -1.5 ? .16 : depth < -.6 ? .335 : .425;
+  return depth*smooth((progress-delay)/.565);
+}
 const bell = (x: number, width: number) => Math.exp(-0.5 * (x / width) ** 2);
 export function archiveWave(row: number, lane: number, time: number) {
   const t = time - 22;
@@ -40,6 +47,18 @@ export function settlingWave(distance: number, time: number) {
   const ring = age > 0 ? Math.sin(age * 5.1) * Math.exp(-age * 1.3) : 0;
   return envelope * (rise + 0.18 * ring * smooth(age / 0.16));
 }
+// Adapted from RhineLabFilm's two independent slopes (film/lattice.py).
+// Smooth through row zero so the crest and its illumination can move between
+// tracks. The adjacent column has its own lower, much flatter shoulder.
+export function shelfHeight(row:number, strength:number) {
+  const d = Math.min(16,Math.abs(row))
+  const x = d < 1 ? d*d*(2-d) : d
+  const peak = 2.204 - (row < 0 ? .18*x + .097*smooth(d) : .176*x - .0013*x*x)
+  const bank = 1.118 - .093*x - .21*Math.max(0,(.394-strength)/.144)
+  const weight = Math.max(0,(strength-.394)/.606)
+  return bank + (peak-bank)*weight
+}
+
 export function baselineSelectionWave(distance: number, age: number) {
   if (age < 0 || age > 3.2) return 0;
   return (
@@ -99,8 +118,8 @@ export function cinematicField(
 
 export const INSPECTION_LIFT = 4.05;
 export const ALIGNMENT_EPSILON = 0.001;
-export const LAUNCH_DURATION = 1.42;
-export const LAUNCH_DURATION_DETAIL = 1.08;
+export const LAUNCH_DURATION = 1.28;
+export const LAUNCH_DURATION_DETAIL = 1.04;
 
 export interface LaunchCurves {
   rise: number;
@@ -120,18 +139,14 @@ export function launchTransitionCurves(
   const p = Math.max(0, Math.min(1, progress));
   const rise = fromDetail ? 1 : smooth(p / 0.42);
   const clarity = fromDetail ? 1 : smooth((p - 0.06) / 0.3);
-  const spreadRaw = smooth(
-    (p - (fromDetail ? 0.04 : 0.24)) / (fromDetail ? 0.72 : 0.58),
-  );
-  const spread = 1 - Math.pow(1 - spreadRaw, 1.45);
-  const yaw =
-    0.44 *
-    smooth((p - (fromDetail ? 0.04 : 0.2)) / (fromDetail ? 0.7 : 0.62));
-  const zoom = smooth(
-    (p - (fromDetail ? 0.34 : 0.44)) / (fromDetail ? 0.66 : 0.56),
-  );
-  const veil = smooth((p - 0.72) / 0.28);
-  const mechBoost = smooth((p - 0.08) / 0.35);
+  // layerTravel already eases each leaf. Feed it a near-linear carriage
+  // so the last layers still get time to separate before playback starts.
+  const start = fromDetail ? .19 : .32;
+  const spread = Math.max(0, Math.min(1, (p-start)/(.94-start)));
+  const yaw = .51 * smooth((p - (fromDetail ? .15 : .29)) / (fromDetail ? .84 : .7));
+  const zoom = smooth((p - .32) / (1 - .32));
+  const veil = smooth((p - .63) / .37);
+  const mechBoost = smooth((p - .17) / .48);
   return { rise, clarity, spread, yaw, zoom, veil, mechBoost };
 }
 

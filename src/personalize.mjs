@@ -150,6 +150,14 @@ export function renderHighlightedLyric(container, fullText, wordColors, lyricHel
 }
 
 // Persistent preferences & per-song dossier vault backed by folium.storage (with memory fallback).
+function terminalPrefs(input) {
+  return {
+    glass: ['clear','frost','crystal'].includes(input?.glass) ? input.glass : 'classic',
+    sound: input?.sound === true,
+    keepIdleCovers: input?.keepIdleCovers === true,
+    soundVolume: Number.isFinite(input?.soundVolume) ? Math.min(1,Math.max(0,input.soundVolume)) : .35,
+  }
+}
 export class ArchiveVault {
   constructor(storage) {
     this.storage = storage
@@ -167,9 +175,13 @@ export class ArchiveVault {
       if (savedPrefs && typeof savedPrefs === 'object') {
         // Older versions saved floatingLyric=true even for unrelated settings changes.
         // Require an explicit choice for the optional print on the cassette.
-        for (const k of ['dark', 'quality', 'aaStyle', 'rhythm', 'entrance', 'typeface', 'ambient', 'spineLyric', 'uiStyle', 'logoPreset']) {
+        for (const k of ['dark', 'quality', 'aaStyle', 'rhythm', 'entrance', 'typeface', 'ambient', 'spineLyric', 'uiStyle', 'logoPreset', 'extraction']) {
           if (savedPrefs[k] !== undefined) prefs[k] = savedPrefs[k]
         }
+        for (const [key,value] of Object.entries(terminalPrefs(savedPrefs))) {
+          if (key in savedPrefs) prefs[key] = value
+        }
+        if (prefs.logoPreset === 'original') prefs.logoPreset = 'default'
         if (prefs.aaStyle !== undefined) prefs.aaStyle = prefs.aaStyle === 'soft' ? 'soft' : 'crisp'
       }
       const savedNotes = await this.storage.get('songNotes')
@@ -204,16 +216,18 @@ export class ArchiveVault {
   savePrefs(prefs) {
     if (!this.storage?.set) return
     clearTimeout(this.prefsTimer)
-    const validPresets = ['default', 'original', 'minimal', 'custom']
+    const validPresets = ['default', 'minimal', 'custom']
     const snapshot = {
       dark: !!prefs.dark,
       quality: prefs.quality,
+      ...terminalPrefs(prefs),
       aaStyle: prefs.aaStyle === 'soft' ? 'soft' : 'crisp',
       rhythm: prefs.rhythm,
       entrance: prefs.entrance,
       typeface: prefs.typeface,
       ambient: prefs.ambient !== false,
       spineLyric: prefs.spineLyric === true,
+      extraction: prefs.extraction === 'optics' ? 'optics' : 'profile',
       uiStyle: prefs.uiStyle === 'card' ? 'card' : 'pv',
       logoPreset: validPresets.includes(prefs.logoPreset) ? prefs.logoPreset : 'default',
     }
