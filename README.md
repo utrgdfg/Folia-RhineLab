@@ -6,27 +6,31 @@
 
 *独立非官方同人模组 · 灵感源自《明日方舟》特别映像「莱茵生命：访问」 · 需要 Folia 桌面版 0.8.2 或更高版本*
 
-[⬇ 下载最新版](https://github.com/utrgdfg/Folia-RhineLab/releases/latest) · [▶ v0.5.17 宣传片（39 秒）](docs/v0517/showcase.mp4) · [安装](#install) · [使用说明](#usage)
-
-<br />
-
-<img src="docs/v0517/shelf.jpg" alt="亮色档案阵列，选中的薄型磨砂玻璃卡片被暖光照亮" width="100%" />
-
-<sub>v0.5.17 · 切回档案时同步最新歌词，三维画面中断后自动恢复。</sub>
+[⬇ 下载最新版](https://github.com/utrgdfg/Folia-RhineLab/releases/latest) · [实机截图](#gallery) · [安装](#install) · [使用说明](#usage)
 
 </div>
 
-## 三维档案预览
+## 实机演示
 
-以下画面和宣传片取自 v0.5.17，使用演示曲目和自制封面。宣传片使用原创配乐，实际使用时播放你的音乐。
+https://github.com/user-attachments/assets/5cca3089-3073-4b07-b878-b0dd03fea441
 
-| 翻阅播放队列 | 分区档案 |
+<sub>39 秒 · Folia 桌面版实录剪辑 · 开启声音可听原创配乐</sub>
+
+<a name="gallery"></a>
+
+## 实机截图
+
+<img src="docs/v0517/shelf.png" alt="亮色档案阵列，封面沿卡片排列，选中的 X-075 升起" width="100%" />
+
+| 分区档案 | 360° 查看 |
 | :---: | :---: |
-| ![曲名与小封面](docs/v0517/music.jpg) | ![封面与歌曲信息](docs/v0517/profile.jpg) |
-| **抽取与扫描** | **拆解与重组** |
-| ![斜向扫描](docs/v0517/scan.jpg) | ![玻璃机芯](docs/v0517/exploded.jpg) |
-| **暗色档案** | **∞ 档案阵列** |
-| ![暗色档案](docs/v0517/night.jpg) | ![无限阵列](docs/v0517/loop.jpg) |
+| ![Against All Odds 的封面与歌曲资料](docs/v0517/profile.png) | ![完整的玻璃档案与双环机芯](docs/v0517/viewer.png) |
+| **六层拆解** | **双环特写** |
+| ![分层展开的玻璃档案](docs/v0517/exploded.png) | ![网格上方的光学双环](docs/v0517/optics.png) |
+| **∞ 档案阵列** | **暗色主题** |
+| ![玻璃档案交错成无限环](docs/v0517/loop.png) | ![暗色档案墙与正在播放的歌曲](docs/v0517/night.png) |
+
+<sub>画面中的歌曲信息与封面来自 Folia，相关版权归各自权利人所有。模组不附带歌曲和封面。</sub>
 
 ---
 
