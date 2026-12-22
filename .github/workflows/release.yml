@@ -1,0 +1,112 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要构建并发布的版本标签（例如 v0.5.18）"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve release tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "Invalid release tag: $TAG" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install, test, and build
+        id: build
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          npm ci
+          npm test
+          npm run build
+          ID=$(node -p "require('./mod.json').id")
+          VER=$(node -p "require('./mod.json').version")
+          if [ "v$VER" != "$TAG" ]; then
+            echo "mod.json version (v$VER) does not match tag ($TAG)" >&2
+            exit 1
+          fi
+          ZIP="dist/${ID}-${VER}.zip"
+          if [ ! -f "$ZIP" ]; then
+            echo "Expected build artifact not found: $ZIP" >&2
+            exit 1
+          fi
+          SHA=$(sha256sum "$ZIP" | awk '{print $1}')
+          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release with asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          ZIP: ${{ steps.build.outputs.zip }}
+          SHA: ${{ steps.build.outputs.sha256 }}
+          VER: ${{ steps.build.outputs.version }}
+        run: |
+          EXISTING=$(gh api "repos/${REPO}/releases" --jq ".[] | select(.tag_name == \"${TAG}\") | @json" | head -n 1 || true)
+          if [ -n "$EXISTING" ]; then
+            IS_DRAFT=$(printf '%s' "$EXISTING" | jq -r '.draft')
+            REL_ID=$(printf '%s' "$EXISTING" | jq -r '.id')
+            if [ "$IS_DRAFT" = "true" ]; then
+              TITLE=$(printf '%s' "$EXISTING" | jq -r '.name')
+              BODY=$(printf '%s' "$EXISTING" | jq -r '.body')
+              BODY=$(printf '%s' "$BODY" | sed -E "s/安装包 SHA-256 为 \`[a-f0-9]{64}\`/安装包 SHA-256 为 \`${SHA}\`/")
+              gh api -X DELETE "repos/${REPO}/releases/${REL_ID}"
+              gh release create "$TAG" "$ZIP" \
+                --repo "$REPO" \
+                --title "${TITLE:-Folia-RhineLab ${TAG}}" \
+                --notes "$BODY"
+            else
+              gh release upload "$TAG" "$ZIP" --repo "$REPO" --clobber
+            fi
+          else
+            NOTES=$(cat <<EOF
+          ## 安装与升级
+
+          适用于 Folia 桌面版 0.8.2 及以上版本。下载下方的 **$(basename "$ZIP")**，在「设置 → 模组」中启用社区模组并从 ZIP 安装。GitHub 自动生成的 Source code 用于查看源码。
+
+          安装包 SHA-256 为 \`${SHA}\`。
+          EOF
+          )
+            gh release create "$TAG" "$ZIP" \
+              --repo "$REPO" \
+              --title "Folia-RhineLab ${TAG}" \
+              --notes "$NOTES"
+          fi
