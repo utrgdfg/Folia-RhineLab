@@ -1,5 +1,5 @@
 {
-  "name": "folia-rhinelab", "private": true, "version": "0.5.17", "license": "Apache-2.0",
+  "name": "folia-rhinelab", "private": true, "version": "0.5.18", "license": "Apache-2.0",
   "scripts":{"build":"node build.cjs","test":"node --test tests/*.test.mjs src/*.test.mjs"},
   "dependencies":{"three":"0.183.2"},
   "devDependencies":{"esbuild":"0.25.12","fflate":"0.8.2"}
