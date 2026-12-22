@@ -20,7 +20,8 @@ export class TerminalSound {
   level(volume){
     if(!this.prefs.sound || this.reduced || this.paused || globalThis.document?.hidden)return 0
     const v=volume ?? this.playback.getVolume?.()
-    return !v || v.muted ? 0 : Math.max(0,Math.min(1,v.volume))*this.prefs.soundVolume
+    if(!v || v.muted || !Number.isFinite(v.volume) || !Number.isFinite(this.prefs.soundVolume))return 0
+    return Math.max(0,Math.min(1,v.volume))*Math.max(0,Math.min(1,this.prefs.soundVolume))
   }
   sync(volume){
     if(!this.audioContext)return

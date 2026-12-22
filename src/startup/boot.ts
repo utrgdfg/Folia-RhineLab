@@ -5,8 +5,10 @@ import {
   minimalBootCross,
   minimalBootInner,
   minimalBootOuter,
+  normalizeCustomLogo,
   renderBrandMarkMarkup,
   resolveLogoPreset,
+  scopeSvgIds,
   type LogoConfig,
   type LogoPreset,
 } from "../scene/brand";
@@ -129,21 +131,23 @@ export class BootSequence {
   }
 
   private setupLogo(config: LogoConfig) {
-    const mode = resolveLogoPreset(config.preset, config.custom);
+    const safeCustom = config.preset === "custom" ? normalizeCustomLogo(config.custom) : null;
+    const safeConfig: LogoConfig = { preset: config.preset, custom: safeCustom };
+    const mode = resolveLogoPreset(safeConfig.preset, safeCustom);
     this.logoMode = mode;
     const host = this.el(".boot-logo");
     const welcomeLogo = this.el(".welcome-logo");
-    welcomeLogo.innerHTML = renderBrandMarkMarkup(config, { withCaption: true });
+    welcomeLogo.innerHTML = renderBrandMarkMarkup(safeConfig, { withCaption: true });
 
-    if (mode === "custom" && config.custom) {
-      if (config.custom.kind === "png") {
+    if (mode === "custom" && safeCustom) {
+      if (safeCustom.kind === "png") {
         host.innerHTML = `<div class="boot-logo-custom boot-logo-png"><img alt="Custom Mark" draggable="false"/><span class="boot-custom-cap"></span></div>`;
         this.customPngImg = host.querySelector("img");
-        if (this.customPngImg) this.customPngImg.src = config.custom.data;
+        if (this.customPngImg) this.customPngImg.src = safeCustom.data;
         this.customCaption = host.querySelector(".boot-custom-cap");
         return;
       }
-      host.innerHTML = `<div class="boot-logo-custom boot-logo-svg">${config.custom.data}<span class="boot-custom-cap"></span></div>`;
+      host.innerHTML = `<div class="boot-logo-custom boot-logo-svg">${scopeSvgIds(safeCustom.data)}<span class="boot-custom-cap"></span></div>`;
       this.customSvgBox = host.querySelector(".boot-logo-svg");
       this.customCaption = host.querySelector(".boot-custom-cap");
       const svg = host.querySelector("svg");

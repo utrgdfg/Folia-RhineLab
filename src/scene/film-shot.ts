@@ -31,14 +31,37 @@ export class FilmShot {
   private localEye=new THREE.Vector3();
   private localAim=new THREE.Vector3();
   private inverse=new THREE.Matrix4();
-  private target=new THREE.WebGLRenderTarget(1,1,{type:THREE.HalfFloatType,samples:4});
-  private composite=new THREE.MeshBasicMaterial({
-    map:this.target.texture,transparent:true,depthTest:false,depthWrite:false
-  });
-  private quad=new FullScreenQuad(this.composite);
+  private target:THREE.WebGLRenderTarget;
+  private composite:THREE.MeshBasicMaterial;
+  private quad:FullScreenQuad;
   private key=new THREE.DirectionalLight("#fff3e7",1.14);
   private fill=new THREE.HemisphereLight("#fffdf9","#bea393",.48);
-  constructor(){
+  constructor(renderer?:THREE.WebGLRenderer){
+    let type:THREE.TextureDataType=THREE.UnsignedByteType;
+    let samples=0;
+    if(renderer){
+      const maxSamples=renderer.capabilities?.isWebGL2?renderer.capabilities.maxSamples||0:0;
+      samples=Math.min(4,maxSamples);
+      if(renderer.extensions?.has?.("EXT_color_buffer_float")){
+        const gl=renderer.getContext?.() as WebGL2RenderingContext|undefined;
+        const counts=gl?.getInternalformatParameter?.(gl.RENDERBUFFER,gl.RGBA16F,gl.SAMPLES) as Int32Array|null|undefined;
+        const supported=counts?.find(n=>n<=Math.min(4,samples)&&n>=2);
+        if(supported){
+          type=THREE.HalfFloatType;
+          samples=supported;
+        }else if(samples===0){
+          type=THREE.HalfFloatType;
+        }
+      }
+    }else{
+      type=THREE.HalfFloatType;
+      samples=4;
+    }
+    this.target=new THREE.WebGLRenderTarget(1,1,{type,samples});
+    this.composite=new THREE.MeshBasicMaterial({
+      map:this.target.texture,transparent:true,depthTest:false,depthWrite:false
+    });
+    this.quad=new FullScreenQuad(this.composite);
     this.scene.add(this.rig,this.key,this.fill);
     this.rig.add(this.grid);
     this.key.position.set(-3,6,4);

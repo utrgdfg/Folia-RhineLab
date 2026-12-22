@@ -149,6 +149,33 @@ export function renderHighlightedLyric(container, fullText, wordColors, lyricHel
   if (cursor < text.length) container.append(document.createTextNode(text.slice(cursor)))
 }
 
+const VALID_QUALITIES = ['performance', 'original', 'high', 'ultra']
+const VALID_RHYTHMS = ['wave', 'lift', 'legacy', 'off']
+const VALID_ENTRANCES = ['sea', 'click']
+const VALID_TYPEFACES = ['lab', 'modern', 'book']
+const VALID_LOGO_PRESETS = ['default', 'minimal', 'custom']
+
+function sanitizeStoredLogo(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const { kind, data } = raw
+  if (typeof data !== 'string') return null
+  const trimmed = data.trim()
+  if (kind === 'png') {
+    if (!trimmed || trimmed.length > 512 * 1024 || !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(trimmed)) return null
+    return { kind: 'png', data: trimmed, name: String(raw.name || '自定义标志').slice(0, 80) }
+  }
+  if (kind === 'svg') {
+    if (!trimmed || trimmed.length > 256 * 1024 || !/^<\s*svg\b/i.test(trimmed) || /<\s*script\b|\bon[a-z]+\s*=|javascript\s*:/i.test(trimmed)) return null
+    return {
+      kind: 'svg',
+      data: trimmed,
+      name: String(raw.name || '自定义标志').slice(0, 80),
+      ...(raw.viewBox ? { viewBox: String(raw.viewBox).slice(0, 80) } : {}),
+    }
+  }
+  return null
+}
+
 // Persistent preferences & per-song dossier vault backed by folium.storage (with memory fallback).
 function terminalPrefs(input) {
   return {
@@ -175,40 +202,36 @@ export class ArchiveVault {
       if (savedPrefs && typeof savedPrefs === 'object') {
         // Older versions saved floatingLyric=true even for unrelated settings changes.
         // Require an explicit choice for the optional print on the cassette.
-        for (const k of ['dark', 'quality', 'aaStyle', 'rhythm', 'entrance', 'typeface', 'ambient', 'spineLyric', 'uiStyle', 'logoPreset', 'extraction']) {
-          if (savedPrefs[k] !== undefined) prefs[k] = savedPrefs[k]
+        if (typeof savedPrefs.dark === 'boolean') prefs.dark = savedPrefs.dark
+        if (VALID_QUALITIES.includes(savedPrefs.quality)) prefs.quality = savedPrefs.quality
+        if (savedPrefs.aaStyle !== undefined) prefs.aaStyle = savedPrefs.aaStyle === 'soft' ? 'soft' : 'crisp'
+        if (VALID_RHYTHMS.includes(savedPrefs.rhythm)) prefs.rhythm = savedPrefs.rhythm
+        if (VALID_ENTRANCES.includes(savedPrefs.entrance)) prefs.entrance = savedPrefs.entrance
+        if (VALID_TYPEFACES.includes(savedPrefs.typeface)) prefs.typeface = savedPrefs.typeface
+        if (typeof savedPrefs.ambient === 'boolean') prefs.ambient = savedPrefs.ambient
+        if ('spineLyric' in savedPrefs) prefs.spineLyric = savedPrefs.spineLyric === true
+        if ('uiStyle' in savedPrefs) prefs.uiStyle = savedPrefs.uiStyle === 'card' ? 'card' : 'pv'
+        if ('extraction' in savedPrefs) prefs.extraction = savedPrefs.extraction === 'optics' ? 'optics' : 'profile'
+        if ('logoPreset' in savedPrefs) {
+          prefs.logoPreset = VALID_LOGO_PRESETS.includes(savedPrefs.logoPreset) ? savedPrefs.logoPreset : 'default'
         }
         for (const [key,value] of Object.entries(terminalPrefs(savedPrefs))) {
           if (key in savedPrefs) prefs[key] = value
         }
-        if (prefs.logoPreset === 'original') prefs.logoPreset = 'default'
-        if (prefs.aaStyle !== undefined) prefs.aaStyle = prefs.aaStyle === 'soft' ? 'soft' : 'crisp'
       }
       const savedNotes = await this.storage.get('songNotes')
       if (savedNotes && typeof savedNotes === 'object') {
         this.notes = Object.assign(Object.create(null), savedNotes)
       }
       const savedLogo = await this.storage.get('customLogo')
-      if (savedLogo && typeof savedLogo === 'object' && (savedLogo.kind === 'svg' || savedLogo.kind === 'png') && typeof savedLogo.data === 'string') {
-        this.customLogo = {
-          kind: savedLogo.kind,
-          data: savedLogo.data,
-          name: String(savedLogo.name || '自定义标志').slice(0, 80),
-          ...(savedLogo.viewBox ? { viewBox: String(savedLogo.viewBox) } : {}),
-        }
-      }
+      this.customLogo = sanitizeStoredLogo(savedLogo)
     } catch {}
   }
   getCustomLogo() {
     return this.customLogo
   }
   setCustomLogo(logoData) {
-    this.customLogo = logoData ? {
-      kind: logoData.kind,
-      data: logoData.data,
-      name: String(logoData.name || '自定义标志').slice(0, 80),
-      ...(logoData.viewBox ? { viewBox: String(logoData.viewBox) } : {}),
-    } : null
+    this.customLogo = sanitizeStoredLogo(logoData)
     if (this.storage?.set) {
       Promise.resolve(this.storage.set('customLogo', this.customLogo)).catch(() => {})
     }

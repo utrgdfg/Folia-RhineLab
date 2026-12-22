@@ -1151,3 +1151,122 @@ test('热休眠秒切复挂与入场期零后台纹理轰炸回归',()=>{
   assert.match(sceneSrc,/deferAtlasUpload = activeGlide \|\| cameraMoving \|\| liftMoving \|\| Boolean\(this\.entranceWave\)/,'海浪入场动画期间应开启纹理上传节流保护')
   assert.match(spinesSrc,/const BG_UPLOAD_INTERVAL_MS = 2400/,'屏幕外后台封面合批间隔应放宽以杜绝频繁 32MB 纹理上传卡顿')
 })
+
+test('安全与稳定性最小修复回归：SVG 驼峰保留与 ID 隔离、存储校验、音量 NaN 防护、FilmShot 降级与主循环容错',async()=>{
+  const {buildSync}=require('esbuild')
+  const {fileURLToPath}=require('node:url')
+  const THREE=require('three')
+
+  // 1. brand.ts: 驼峰标签/属性保留、ID 前缀隔离、防重名、实体解码与闭合栈校验、渲染兜底清洗
+  const brandOut=buildSync({
+    entryPoints:[fileURLToPath(new URL('../src/scene/brand.ts',import.meta.url))],
+    bundle:true,write:false,format:'cjs',platform:'node',target:'es2022',
+  })
+  const brandMod={exports:{}}
+  vm.runInNewContext(brandOut.outputFiles[0].text,{module:brandMod,exports:brandMod.exports})
+  const {sanitizeCustomSvg,renderBrandMarkMarkup,renderLabelMarkDataUrl}=brandMod.exports
+
+  const gradSvg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" preserveAspectRatio="xMinYMin meet"><defs><linearGradient id="title" gradientUnits="userSpaceOnUse" gradientTransform="rotate(45)"><stop offset="0%" stop-color="#c9621d"/><stop offset="100%" stop-color="#2e7d9b"/></linearGradient><clipPath id="art"><rect width="64" height="64"/></clipPath></defs><path d="M0 0h64v64H0z" fill="url(#title)" clip-path="url(#art)"/></svg>'
+  const gradRes=sanitizeCustomSvg(gradSvg)
+  assert.equal(gradRes.ok,true)
+  assert.match(gradRes.svg,/<linearGradient\b/,'XML 驼峰标签 linearGradient 必须保留正确大小写')
+  assert.match(gradRes.svg,/<clipPath\b/,'XML 驼峰标签 clipPath 必须保留正确大小写')
+  assert.match(gradRes.svg,/gradientUnits="userSpaceOnUse"/,'驼峰属性 gradientUnits 必须保留正确大小写')
+  assert.match(gradRes.svg,/gradientTransform="rotate\(45\)"/,'驼峰属性 gradientTransform 必须保留正确大小写')
+  assert.match(gradRes.svg,/preserveAspectRatio="xMinYMin meet"/,'驼峰属性 preserveAspectRatio 必须保留正确大小写')
+  assert.doesNotMatch(gradRes.svg,/\bid="title"/,'SVG ID 必须加前缀，避免撞名 Shadow DOM 的 #title')
+  assert.doesNotMatch(gradRes.svg,/\bid="art"/,'SVG ID 必须加前缀，避免撞名 Shadow DOM 的 #art')
+  assert.match(gradRes.svg,/id="rl-svg-title"/)
+  assert.match(gradRes.svg,/fill="url\(#rl-svg-title\)"/)
+  assert.match(gradRes.svg,/clip-path="url\(#rl-svg-art\)"/)
+
+  const render1=renderBrandMarkMarkup({preset:'custom',custom:{kind:'svg',data:gradRes.svg,name:'g.svg',viewBox:gradRes.viewBox}})
+  const render2=renderBrandMarkMarkup({preset:'custom',custom:{kind:'svg',data:gradRes.svg,name:'g.svg',viewBox:gradRes.viewBox}})
+  const id1=render1.match(/\bid="([^"]+)"/)?.[1]
+  const id2=render2.match(/\bid="([^"]+)"/)?.[1]
+  assert.ok(id1 && id2 && id1!==id2,'多次渲染同一自定义 SVG 应生成互不冲突的作用域 ID')
+  assert.ok(render1.includes(`url(#${id1})`),'作用域重写应同步更新 url(#...) 引用')
+
+  // 畸形闭合标签、实体绕过与未清洗的直传输入必须被拦截或回退默认
+  assert.equal(sanitizeCustomSvg('<svg viewBox="0 0 10 10"><path d="M0 0h10"/></svg><path d="M0 0h10"/></svg>').ok,false)
+  assert.equal(sanitizeCustomSvg('<svg viewBox="0 0 10 10"><g><path d="M0 0h10"/></svg>').ok,false)
+  assert.equal(sanitizeCustomSvg('<svg viewBox="0 0 10 10"><path d="M0 0" fill="&#106;avascript:alert(1)"/></svg>').ok,false)
+  const fallbackMarkup=renderBrandMarkMarkup({preset:'custom',custom:{kind:'svg',data:'<svg><script>alert(1)</script></svg>',name:'bad.svg'}})
+  assert.doesNotMatch(fallbackMarkup,/<script/i,'renderBrandMarkMarkup 必须拒绝未清洗的恶意自定义标志并回退默认')
+  const fallbackLabel=renderLabelMarkDataUrl({preset:'custom',custom:{kind:'svg',data:'<svg><script>alert(1)</script></svg>',name:'bad.svg'}})
+  assert.doesNotMatch(decodeURIComponent(fallbackLabel),/<script/i,'renderLabelMarkDataUrl 必须拒绝恶意输入')
+
+  // 2. ArchiveVault: 持久化枚举白名单与脏 customLogo 过滤
+  const mem={prefs:{quality:'__proto__',rhythm:'bad',dark:'true',uiStyle:'bad',logoPreset:'bad'},customLogo:{kind:'svg',data:'<svg><script>x</script></svg>'}}
+  const vault=new ArchiveVault({get:async k=>mem[k],set:async(k,v)=>{mem[k]=v}})
+  const prefs={dark:false,quality:'high',rhythm:'wave',uiStyle:'pv',logoPreset:'default'}
+  await vault.load(prefs)
+  assert.equal(prefs.quality,'high','非法画质枚举不得覆盖默认值')
+  assert.equal(prefs.rhythm,'wave','非法律动枚举不得覆盖默认值')
+  assert.equal(prefs.dark,false,'非布尔 dark 值不得覆盖默认值')
+  assert.equal(prefs.uiStyle,'pv')
+  assert.equal(prefs.logoPreset,'default')
+  assert.equal(vault.getCustomLogo(),null,'包含脚本的持久化 customLogo 必须在加载阶段被拒绝')
+  vault.dispose()
+
+  // 3. TerminalSound: 非有限音量 NaN 防护
+  const {TerminalSound}=await import('../src/terminal-sound.mjs')
+  const sound=new TerminalSound({sound:true,soundVolume:0.5},{getVolume:()=>({volume:NaN,muted:false})},false)
+  assert.equal(sound.level(),0,'NaN 宿主音量应安全归零')
+  const sound2=new TerminalSound({sound:true,soundVolume:NaN},{getVolume:()=>({volume:0.8,muted:false})},false)
+  assert.equal(sound2.level(),0,'NaN 交互音量偏好应安全归零')
+
+  // 4. FilmShot: 不支持浮点 MSAA 时自动降级 UnsignedByteType
+  const filmOut=buildSync({
+    entryPoints:[fileURLToPath(new URL('../src/scene/film-shot.ts',import.meta.url))],
+    bundle:true,write:false,format:'cjs',platform:'node',target:'es2022',external:['three'],
+  })
+  const filmMod={exports:{}}
+  vm.runInNewContext(filmOut.outputFiles[0].text,{module:filmMod,exports:filmMod.exports,require:id=>id==='three'?THREE:require(id)})
+  const {FilmShot}=filmMod.exports
+  const noFloatShot=new FilmShot({
+    capabilities:{isWebGL2:true,maxSamples:4},
+    extensions:{has:()=>false},
+    getContext:()=>({}),
+  })
+  assert.equal(noFloatShot.target.texture.type,THREE.UnsignedByteType,'无 EXT_color_buffer_float 时应回退到 UnsignedByteType')
+  assert.equal(noFloatShot.target.samples,4)
+  noFloatShot.dispose()
+  const floatMsaaShot=new FilmShot({
+    capabilities:{isWebGL2:true,maxSamples:4},
+    extensions:{has:name=>name==='EXT_color_buffer_float'},
+    getContext:()=>({RENDERBUFFER:1,RGBA16F:2,SAMPLES:3,getInternalformatParameter:()=>new Int32Array([4,2])}),
+  })
+  assert.equal(floatMsaaShot.target.texture.type,THREE.HalfFloatType,'支持浮点 MSAA 时保持 HalfFloatType')
+  assert.equal(floatMsaaShot.target.samples,4)
+  floatMsaaShot.dispose()
+
+  // 5. SpineAtlas: 画布污染容错与 dispose 收缩尺寸
+  const {SpineInk,SpineAtlas,ctx}=spineFixture()
+  const atlas=new SpineAtlas(new THREE.Scene(),new SpineInk())
+  const records=[{track:{id:'0',title:'A'}}]
+  atlas.preload({records},0)
+  atlas.flushTexture(undefined,true)
+  atlas.ensureTile('1','B','',new Set())
+  ctx.getImageData=()=>{throw new Error('SecurityError')}
+  const taintRenderer={
+    properties:{get:()=>({__version:atlas.texture.version,__webglTexture:{}})},
+    capabilities:{isWebGL2:true,maxTextureSize:4096},
+    getContext:()=>({pixelStorei(){},texSubImage2D(){},generateMipmap(){}}),
+    state:{activeTexture(){},bindTexture(){},unbindTexture(){}},
+  }
+  assert.doesNotThrow(()=>atlas.flushTexture(taintRenderer),'getImageData 抛错时应优雅降级而非崩溃整个 3D 场景')
+  atlas.dispose()
+  assert.equal(atlas.canvas.width,1,'SpineAtlas.dispose 应释放离屏 32MB 画布尺寸')
+
+  // 6. terminal.mjs 与 library.mjs 关键源码防护回归
+  const termSrc=readFileSync(new URL('../src/terminal.mjs',import.meta.url),'utf8')
+  const libSrc=readFileSync(new URL('../src/library.mjs',import.meta.url),'utf8')
+  assert.match(termSrc,/file\.size>256\*1024/,'导入 SVG 前应预检文件体积')
+  assert.match(termSrc,/file\.size>10\*1024\*1024/,'导入 PNG 前应预检文件体积')
+  assert.match(termSrc,/try\{playing=sync\(\)\}catch/,'animate 中的 sync 应独立捕获异常，避免中断 RAF 循环')
+  assert.match(termSrc,/Math\.max\(0,Math\.min\(\.1,last\?t-last:\.016\)\)/,'animate 的 dt 应防止负值导致频谱发散')
+  assert.match(termSrc,/!\(boot && arrivalTime>=0\)/,'开场溶解阶段后台切歌不得打断入场动画')
+  assert.match(libSrc,/const localRef=song\.localRef\?\.songId\?song\.localRef:\{\.\.\.song\.localRef,songId:localId\}/,'localTracks 应保留 localSongId 到 localRef.songId')
+})
+

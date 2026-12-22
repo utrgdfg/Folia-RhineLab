@@ -251,7 +251,8 @@ export class ArchiveScene {
     if (this.disposed) return;
     this.clearReturnCheck();
     this.disposed = true;
-    this.spines?.clear();
+    this.spines?.dispose();
+    this.spines = undefined;
     this.spineInk.dispose();
     this.film?.dispose();
     this.resin.texture.dispose();
@@ -261,6 +262,7 @@ export class ArchiveScene {
     this.mediaCoverCanvas.width = this.mediaCoverCanvas.height = 1;
     this.inputEvents.abort();
     this.cancelPointer();
+    if (!this.sectionStrip.strip.parent) disposeThreeTree(this.sectionStrip.strip);
     const disposedMaterials = disposeThreeTree(this.scene);
     (this.scene.userData.environmentTarget as THREE.WebGLRenderTarget | undefined)?.dispose();
     this.scene.userData.environmentTarget = undefined;
@@ -3838,7 +3840,7 @@ export class ArchiveScene {
       else this.composer.render();
     }
     if(cue && cue.opacity>0 && this.mechanism){
-      this.film??=new FilmShot();
+      this.film??=new FilmShot(this.renderer);
       const actualSpan=2*renderedDistance*Math.tan(THREE.MathUtils.degToRad(this.camera.fov*.5));
       this.film.draw(this.renderer,this.scene,this.mechanism,cue,actualSpan,this.themeAmount,this.camera,this.cameraAim);
     }

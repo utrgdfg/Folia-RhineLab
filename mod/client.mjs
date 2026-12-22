@@ -72,7 +72,7 @@ function activate(folium) {
       host.remove();
     };
     active = dispose;
-    import("./terminal-36d2fe0f1a43.mjs").then(({ start }) => {
+    import("./terminal-f2830cd36f27.mjs").then(({ start }) => {
       if (!controller.signal.aborted) return start(root, folium, controller.signal, prefs);
     }).then((ctrl) => {
       if (controller.signal.aborted) return;

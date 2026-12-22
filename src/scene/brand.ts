@@ -139,6 +139,63 @@ const FORBIDDEN_RAW_PATTERNS = [
   /expression\s*\(/i,
 ];
 
+const CANONICAL_SVG_TAGS: Record<string, string> = {
+  clippath: "clipPath",
+  lineargradient: "linearGradient",
+  radialgradient: "radialGradient",
+};
+
+const CANONICAL_SVG_ATTRS: Record<string, string> = {
+  viewbox: "viewBox",
+  preserveaspectratio: "preserveAspectRatio",
+  gradientunits: "gradientUnits",
+  gradienttransform: "gradientTransform",
+};
+
+const SVG_ID_PREFIX = "rl-svg-";
+let svgScopeSeq = 0;
+
+function decodeXmlEntities(val: string): string {
+  return val
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    })
+    .replace(/&(lt|gt|quot|apos|amp);/gi, (_, name) => {
+      switch (name.toLowerCase()) {
+        case "lt": return "<";
+        case "gt": return ">";
+        case "quot": return '"';
+        case "apos": return "'";
+        default: return "&";
+      }
+    });
+}
+
+function prefixSvgIdRef(name: string, value: string): string {
+  if (name === "id") {
+    return value.startsWith(SVG_ID_PREFIX) ? value : SVG_ID_PREFIX + value;
+  }
+  const urlMatch = value.match(/^url\(\s*#([a-zA-Z_][\w-]*)\s*\)$/);
+  if (urlMatch) {
+    const id = urlMatch[1];
+    return `url(#${id.startsWith(SVG_ID_PREFIX) ? id : SVG_ID_PREFIX + id})`;
+  }
+  return value;
+}
+
+export function scopeSvgIds(svg: string): string {
+  if (!svg || !/\bid\s*=/.test(svg)) return svg;
+  const scope = `rl-m${++svgScopeSeq}-`;
+  return svg
+    .replace(/\bid="([a-zA-Z_][\w-]*)"/g, (_, id: string) => `id="${scope}${id}"`)
+    .replace(/url\(\s*#([a-zA-Z_][\w-]*)\s*\)/g, (_, id: string) => `url(#${scope}${id})`);
+}
+
 function isSafeAttrValue(name: string, value: string): boolean {
   const v = value.trim();
   if (!v) return true;
@@ -257,6 +314,7 @@ function sanitizeSvgWithDom(raw: string): { ok: true; svg: string; viewBox: stri
   const serialize = (el: Element): string => {
     const tag = el.tagName.toLowerCase();
     if (!ALLOWED_SVG_TAGS.has(tag)) return "";
+    const outTag = CANONICAL_SVG_TAGS[tag] || tag;
     if (SHAPE_TAGS.has(tag)) shapeCount++;
 
     const parts: string[] = [];
@@ -268,13 +326,14 @@ function sanitizeSvgWithDom(raw: string): { ok: true; svg: string; viewBox: stri
       if (!ALLOWED_SVG_ATTRS.has(name)) continue;
       if (tag === "svg" && (name === "width" || name === "height" || name === "viewbox")) continue;
       if (!isSafeAttrValue(name, attr.value)) continue;
-      let val = attr.value.trim();
+      let val = prefixSvgIdRef(name, attr.value.trim());
       if (adaptMono && (name === "fill" || name === "stroke")) {
         val = normalizeDarkInk(val);
       }
       if (tag === "svg" && name === "fill") hasRootFill = true;
       if (tag === "svg" && name === "preserveaspectratio") hasPreserveAspect = true;
-      parts.push(`${name}="${escapeAttr(val)}"`);
+      const outAttr = CANONICAL_SVG_ATTRS[name] || name;
+      parts.push(`${outAttr}="${escapeAttr(val)}"`);
     }
 
     if (tag === "svg") {
@@ -291,7 +350,7 @@ function sanitizeSvgWithDom(raw: string): { ok: true; svg: string; viewBox: stri
 
     const inner = Array.from(el.children).map(serialize).join("");
     const attrStr = parts.length ? " " + parts.join(" ") : "";
-    return inner ? `<${tag}${attrStr}>${inner}</${tag}>` : `<${tag}${attrStr}/>`;
+    return inner ? `<${outTag}${attrStr}>${inner}</${outTag}>` : `<${outTag}${attrStr}/>`;
   };
 
   const cleaned = serialize(root);
@@ -327,16 +386,29 @@ function sanitizeSvgFallback(raw: string): { ok: true; svg: string; viewBox: str
   let viewBox = "0 0 310 145";
   const SHAPE_TAGS = new Set(["path", "circle", "rect", "ellipse", "line", "polyline", "polygon"]);
   const out: string[] = [];
+  const stack: string[] = [];
+  let rootClosed = false;
 
   while ((match = tagRegex.exec(stripped))) {
     const [, closing, rawName, rawAttrStr, selfClose] = match;
+    if (rootClosed) {
+      return { ok: false, reason: "SVG 根节点后存在多余标签" };
+    }
     const tag = rawName.toLowerCase();
     if (!ALLOWED_SVG_TAGS.has(tag)) {
       return { ok: false, reason: `包含不允许的 SVG 标签 <${rawName}>` };
     }
+    const outTag = CANONICAL_SVG_TAGS[tag] || tag;
     if (closing) {
-      out.push(`</${tag}>`);
+      if (selfClose || stack.pop() !== outTag) {
+        return { ok: false, reason: `SVG 标签 <${rawName}> 闭合不匹配` };
+      }
+      out.push(`</${outTag}>`);
+      if (stack.length === 0) rootClosed = true;
       continue;
+    }
+    if (stack.length === 0 && tag !== "svg") {
+      return { ok: false, reason: "根节点必须是 <svg>" };
     }
     if (SHAPE_TAGS.has(tag)) shapeCount++;
     const attrs = new Map<string, string>();
@@ -344,13 +416,13 @@ function sanitizeSvgFallback(raw: string): { ok: true; svg: string; viewBox: str
     let am: RegExpExecArray | null;
     while ((am = attrRegex.exec(rawAttrStr || ""))) {
       const aName = am[1].toLowerCase();
-      const aVal = am[2] ?? am[3] ?? "";
+      const aVal = decodeXmlEntities(am[2] ?? am[3] ?? "");
       if (aName === "xmlns" || aName.startsWith("xmlns:")) continue;
       if (!ALLOWED_SVG_ATTRS.has(aName)) continue;
       if (!isSafeAttrValue(aName, aVal)) {
         return { ok: false, reason: `属性 ${am[1]} 包含不安全内容` };
       }
-      attrs.set(aName, aVal.trim());
+      attrs.set(aName, prefixSvgIdRef(aName, aVal.trim()));
     }
     if (tag === "svg") {
       viewBox = extractViewBox(attrs);
@@ -371,12 +443,18 @@ function sanitizeSvgFallback(raw: string): { ok: true; svg: string; viewBox: str
     }
     for (const [k, v] of attrs) {
       const val = adaptMono && (k === "fill" || k === "stroke") ? normalizeDarkInk(v) : v;
-      serializedAttrs.push(`${k}="${escapeAttr(val)}"`);
+      const outAttr = CANONICAL_SVG_ATTRS[k] || k;
+      serializedAttrs.push(`${outAttr}="${escapeAttr(val)}"`);
     }
     const attrJoined = serializedAttrs.length ? " " + serializedAttrs.join(" ") : "";
-    out.push(`<${tag}${attrJoined}${selfClose ? "/" : ""}>`);
+    out.push(`<${outTag}${attrJoined}${selfClose ? "/" : ""}>`);
+    if (!selfClose) stack.push(outTag);
+    else if (stack.length === 0) rootClosed = true;
   }
 
+  if (stack.length !== 0 || !rootClosed) {
+    return { ok: false, reason: "SVG 标签未正确闭合" };
+  }
   if (shapeCount === 0) {
     return { ok: false, reason: "SVG 中未检测到可绘制的安全矢量图形" };
   }
@@ -473,22 +551,23 @@ export function renderBrandMarkMarkup(
   config: LogoConfig,
   options: { withCaption?: boolean; ariaLabel?: string } = {},
 ): string {
-  const effective = resolveLogoPreset(config.preset, config.custom);
+  const safeCustom = config.preset === "custom" ? normalizeCustomLogo(config.custom) : null;
+  const effective = resolveLogoPreset(config.preset, safeCustom);
   const label = escapeAttr(options.ariaLabel || "Folia RhineLab");
   const withCaption = options.withCaption !== false;
 
-  if (effective === "custom" && config.custom) {
-    if (config.custom.kind === "png") {
+  if (effective === "custom" && safeCustom) {
+    if (safeCustom.kind === "png") {
       return (
         `<span class="custom-logo-wrap custom-logo-png" role="img" aria-label="${label}">` +
-        `<img src="${escapeAttr(config.custom.data)}" alt="${label}" draggable="false"/>` +
+        `<img src="${escapeAttr(safeCustom.data)}" alt="${label}" draggable="false"/>` +
         (withCaption ? `<span class="custom-logo-cap">RHINE·LAB</span>` : "") +
         `</span>`
       );
     }
     return (
       `<span class="custom-logo-wrap custom-logo-svg" role="img" aria-label="${label}">` +
-      config.custom.data +
+      scopeSvgIds(safeCustom.data) +
       (withCaption ? `<span class="custom-logo-cap">RHINE·LAB</span>` : "") +
       `</span>`
     );
@@ -510,14 +589,15 @@ export function renderBrandMarkMarkup(
 }
 
 export function renderLabelMarkDataUrl(config: LogoConfig): string {
-  const effective = resolveLogoPreset(config.preset, config.custom);
-  if (effective === "custom" && config.custom) {
-    if (config.custom.kind === "png") return config.custom.data;
-    const [vw, vh] = parseViewBoxSize(config.custom.viewBox || "0 0 310 145");
+  const safeCustom = config.preset === "custom" ? normalizeCustomLogo(config.custom) : null;
+  const effective = resolveLogoPreset(config.preset, safeCustom);
+  if (effective === "custom" && safeCustom) {
+    if (safeCustom.kind === "png") return safeCustom.data;
+    const [vw, vh] = parseViewBoxSize(safeCustom.viewBox || "0 0 310 145");
     const scale = 310 / Math.max(vw, vh, 1);
     const rw = Math.max(1, Math.round(vw * scale));
     const rh = Math.max(1, Math.round(vh * scale));
-    const inkSvg = config.custom.data.replace(
+    const inkSvg = safeCustom.data.replace(
       /<svg\b([^>]*)>/i,
       `<svg$1 width="${rw}" height="${rh}" color="#161711">`,
     );

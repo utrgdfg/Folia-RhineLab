@@ -50,12 +50,13 @@ async function localTracks(id,signal){
         album:{name:online?.album?.name||rec.importedMetadata?.albumName,coverUrl}})
     }
   }
-  return entries.map(e=>{
-    const song=e.song, localId=e.localSongId||song?.localRef?.songId
+  return entries.filter(e=>e && (e.song || e.localSongId)).map(e=>{
+    const song=e.song||{}, localId=e.localSongId||song?.localRef?.songId
     if(!localId)return song
+    const localRef=song.localRef?.songId?song.localRef:{...song.localRef,songId:localId}
     const current=byId.get(localId)
-    if(!current)return {...song,missingLocal:true}
-    return {...song,name:current.name||song.name,artists:current.artists||song.artists,
+    if(!current)return {...song,localRef,missingLocal:true}
+    return {...song,localRef,name:current.name||song.name,artists:current.artists||song.artists,
       album:{...song.album,name:current.album.name||song.album?.name,coverUrl:current.album.coverUrl},
       durationMs:current.durationMs??song.durationMs,coverUrl:current.album.coverUrl}
   })
@@ -147,9 +148,10 @@ function checkQueue(f,version){
   return head
 }
 function sameSong(raw,item){
+  if(!raw)return false
   return item.raw.localRef?.songId
-    ? raw?.localRef?.songId===item.raw.localRef.songId
-    : songSource(raw)===item.song.source && String(raw.id)===item.song.id
+    ? raw.localRef?.songId===item.raw.localRef.songId
+    : songSource(raw)===item.song.source && raw.id!=null && String(raw.id)===item.song.id
 }
 async function resolveOnline(f,items,signal){
   if(!f.omni?.resolveSongs)return null

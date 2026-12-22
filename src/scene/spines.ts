@@ -281,7 +281,7 @@ export class SpineInk {
     return true
   }
 
-  dispose() { this.texture.dispose() }
+  dispose() { this.canvas.width = this.canvas.height = 1; this.texture.dispose() }
 
   material(map: THREE.CanvasTexture) {
     const mat = new THREE.MeshBasicMaterial({
@@ -405,7 +405,7 @@ export class SpineAtlas {
     // Batch once between renders, using the renderer's binding cache. Fall
     // back to the normal Three upload for new, resized or restored textures.
     const props = renderer.properties.get(this.texture)
-    if (!props.__webglTexture || props.__version !== this.texture.version ||
+    if (renderer.capabilities.isWebGL2 === false || !props.__webglTexture || props.__version !== this.texture.version ||
         renderer.capabilities.maxTextureSize < ATLAS_W) return false
     const gl = renderer.getContext()
     const copy = (x: number, y: number, w: number, h: number) => {
@@ -427,11 +427,13 @@ export class SpineAtlas {
           copy(ART_X + i % ART_COLS * ART_SIZE, Math.floor(i / ART_COLS) * ART_SIZE, ART_SIZE, ART_SIZE)
       }
       gl.generateMipmap(gl.TEXTURE_2D)
+      return true
+    } catch {
+      return false
     } finally {
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0)
       renderer.state.unbindTexture()
     }
-    return true
   }
 
   private touchTile(id: string, tile: SpineTile) {
@@ -474,6 +476,12 @@ export class SpineAtlas {
     this.dirty = false
     this.textureDirty = true
     this.mesh.count = 0
+  }
+
+  dispose() {
+    this.clear()
+    this.canvas.width = this.canvas.height = 1
+    this.texture.dispose()
   }
 
   private ensureTile(id: string, title: string, url: string, protectedIds?: Set<string>): SpineTile | null {

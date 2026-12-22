@@ -503,6 +503,10 @@ export async function start(root,f,signal,prefs){
     }
     try{
       if(isSvg){
+        if(file.size>256*1024){
+          message('SVG 导入失败 · SVG 文件超过 256 KB 上限',3600)
+          return
+        }
         const raw=await file.text()
         if(signal.aborted) return
         const cleaned=sanitizeCustomSvg(raw)
@@ -516,6 +520,10 @@ export async function start(root,f,signal,prefs){
         syncPrefButtons()
         applyLogoUI()
         message('已导入自定义 SVG 标志 · '+name,2400)
+        return
+      }
+      if(file.size>10*1024*1024){
+        message('PNG 导入失败 · 图片文件超过 10 MB 上限',3400)
         return
       }
       const buf=new Uint8Array(await file.arrayBuffer())
@@ -541,6 +549,7 @@ export async function start(root,f,signal,prefs){
         const canvas=document.createElement('canvas')
         canvas.width=w;canvas.height=h
         const ctx=canvas.getContext('2d')
+        if(!ctx) throw new Error('画布初始化失败')
         ctx.clearRect(0,0,w,h)
         ctx.drawImage(img,0,0,w,h)
         const encoded=canvas.toDataURL('image/png')
@@ -646,11 +655,20 @@ export async function start(root,f,signal,prefs){
       if(iconName && f.ui?.icon && icoSlot.dataset.icon!==iconName){
         icoSlot.dataset.icon=iconName
         f.ui.icon(iconName,{size:13,strokeWidth:1.6}).then(svg=>{
-          if(!signal.aborted && icoSlot.dataset.icon===iconName){
+          if(signal.aborted || icoSlot.dataset.icon!==iconName) return
+          if(svg){
             icoSlot.replaceChildren()
-            if(svg) icoSlot.append(svg)
+            icoSlot.append(svg)
+          }else{
+            icoSlot.dataset.icon=''
+            icoSlot.innerHTML=ico.spark
           }
-        }).catch(()=>{})
+        }).catch(()=>{
+          if(!signal.aborted && icoSlot.dataset.icon===iconName){
+            icoSlot.dataset.icon=''
+            icoSlot.innerHTML=ico.spark
+          }
+        })
       }else if(!iconName){
         icoSlot.dataset.icon=''
         icoSlot.innerHTML=ico.spark
@@ -1396,7 +1414,8 @@ export async function start(root,f,signal,prefs){
   function syncVolumeUI(v){
     const st=v||pb.getVolume?.()||{volume:1,muted:false}
     sound.sync(st)
-    const pct=Math.round(Math.max(0,Math.min(1,st.volume??1))*100)
+    const vol=Number.isFinite(st.volume)?st.volume:1
+    const pct=Math.round(Math.max(0,Math.min(1,vol))*100)
     if(root.activeElement!==volInput) volInput.value=String(pct)
     muteBtn.classList.toggle('is-muted',!!st.muted||pct===0)
     volInput.style.setProperty('--vol-pct',pct+'%')
@@ -1427,7 +1446,7 @@ export async function start(root,f,signal,prefs){
     if(changed){
       previousSong=current
       nowIndex=snapshot.kind==='library'?libraryPosition(snapshot,s.song):pb.getQueue({limit:1}).currentIndex
-      if(nowIndex>=0 && nowIndex<snapshot.items.length)choose(nowIndex)
+      if(!(boot && arrivalTime>=0) && nowIndex>=0 && nowIndex<snapshot.items.length)choose(nowIndex)
       readHostTheme()
       applySavedSongEq(playingKey())
     }
@@ -1496,7 +1515,7 @@ export async function start(root,f,signal,prefs){
   clean.push(f.events.on('playback.loopModeChanged',e=>{if(!suspended)syncLoopUI(e?.mode)}))
   clean.push(f.events.on('theme.changed',e=>{aiTheme=e?.theme||null;if(suspended)return;applyMoodAndVaultUI();if(line>=0)displayLyrics(pb.getState().position,true)}))
   clean.push(f.events.on('equalizer.changed',e=>{
-    if(e?.state){eqState=e.state;eqDraft=[...eqState.gains];if(!suspended&&openPopover==='eq')renderEq()}
+    if(e?.state){eqState=e.state;if(Array.isArray(eqState.gains))eqDraft=[...eqState.gains];if(!suspended&&openPopover==='eq')renderEq()}
   }))
 
   // ---- Interactive Controls Wiring ----
@@ -1617,7 +1636,7 @@ export async function start(root,f,signal,prefs){
     const [kind,id]=btn.dataset.eqMode.split(':')
     try{
       const res=f.equalizer.setMode({kind,id})
-      if(res?.ok){eqState=res.state;eqDraft=[...eqState.gains];renderEq()}
+      if(res?.ok){eqState=res.state;if(Array.isArray(eqState?.gains))eqDraft=[...eqState.gains];renderEq()}
       else if(res?.reason==='panel-open') message('请先关闭宿主音效窗口')
       else if(res?.reason==='rate-limited') message('切换过快，请稍候')
     }catch(err){message('音效切换失败 · '+err.message)}
@@ -1921,9 +1940,12 @@ export async function start(root,f,signal,prefs){
       if(ready) wasHiddenBox=true
       return
     }
-    const t=ms/1000,dt=Math.min(.1,t-last||.016)
+    const t=ms/1000,dt=Math.max(0,Math.min(.1,last?t-last:.016))
     last=t
-    if(ms>tick){playing=sync();tick=ms+180}
+    if(ms>tick){
+      try{playing=sync()}catch(e){f.log.error('RhineLab sync',String(e))}
+      tick=ms+180
+    }
     try{
       if(boot){
         const elapsed=t-bootStart
