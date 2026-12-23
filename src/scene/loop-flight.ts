@@ -199,9 +199,12 @@ function rising(o:THREE.Object3D,j:number,f:number){
   if(j===118){
     q.copy(guide.quaternion).invert().multiply(o.quaternion)
     const sign=q.z>0?-1:1
-    axis.set(q.x,q.y,q.z).normalize().multiplyScalar(sign)
-    const angle=2*Math.acos(sign*q.w)
-    o.quaternion.copy(guide.quaternion).multiply(q.setFromAxisAngle(axis,angle*(1-t)))
+    const len=Math.hypot(q.x,q.y,q.z)
+    if(len>1e-8){
+      axis.set(q.x/len,q.y/len,q.z/len).multiplyScalar(sign)
+      const angle=2*Math.acos(THREE.MathUtils.clamp(sign*q.w,-1,1))
+      o.quaternion.copy(guide.quaternion).multiply(q.setFromAxisAngle(axis,angle*(1-t)))
+    }else o.quaternion.copy(guide.quaternion)
   }else o.quaternion.slerp(guide.quaternion,t)
 }
 

@@ -1,6 +1,6 @@
 // Enrich queue entries via public synchronous omni.describeSong first;
 // fall back to read-only local queue metadata when available (e.g. local files where omni returns null).
-export const key=s=>JSON.stringify([s?.source,s?.id??[s?.title,s?.artist]])
+export const key=s=>JSON.stringify([s?.source,s?.id!=null?String(s.id):[s?.title,s?.artist]])
 export const safeCover=url=>typeof url==='string' && /^(https?:|blob:|folia-[a-z-]+:|data:image\/(?!svg\+xml))/i.test(url)?url:''
 export function describeSongMeta(omni, song){
   if(!omni?.describeSong || !song?.ref) return null
@@ -18,7 +18,7 @@ export function readQueue(pb, omni, raw){
   return {...first,items:items.map(item=>{
     const details=describeSongMeta(omni,item.song)
     const s=songs[item.index]
-    const matches=s && (item.song.id!=null?String(s.id)===item.song.id:s.name===item.song.title)
+    const matches=s && (item.song.id!=null?String(s.id)===String(item.song.id):s.name===item.song.title)
     return {...item,details,raw:matches?s:null}
   })}
 }

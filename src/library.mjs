@@ -28,13 +28,13 @@ async function readStore(name, table, read, signal){
 }
 export async function localPlaylists(signal){
   const lists=await readStore('FoliaPlaylistsDB','playlists',s=>s.getAll(),signal)
-  return lists.filter(p=>typeof p.id==='string'&&p.name).sort((a,b)=>a.rank-b.rank)
+  return lists.filter(p=>p&&typeof p.id==='string'&&p.name).sort((a,b)=>(a.rank??0)-(b.rank??0))
 }
 
 async function localTracks(id,signal){
   const entries=await readStore('FoliaPlaylistsDB','entries',store=>
     store.index('[playlistId+pos]').getAll(IDBKeyRange.bound([id,-Infinity],[id,Infinity])),signal)
-  const ids=entries.map(e=>e.localSongId||e.song?.localRef?.songId).filter(Boolean)
+  const ids=entries.map(e=>e?.localSongId||e?.song?.localRef?.songId).filter(Boolean)
   const byId=new Map()
   // Read only selected playlist members, in bounded batches. Never keep audio blobs or paths.
   for(let i=0;i<ids.length;i+=64){
@@ -71,7 +71,7 @@ export function libraryItem(raw,index){
   const source=songSource(raw)
   if(!source || raw?.id==null || !raw.name)throw Error('此版本的曲目结构暂不兼容')
   return {index,raw,song:{source,id:String(raw.id),title:raw.name,
-    artist:(raw.artists||[]).map(a=>a.name).filter(Boolean).join(' / '),album:raw.album?.name||''}}
+    artist:(Array.isArray(raw.artists)?raw.artists:[]).map(a=>a?.name).filter(Boolean).join(' / '),album:raw.album?.name||''}}
 }
 
 function active(f){
@@ -95,8 +95,8 @@ export async function sources(f,signal){
     if(api.refreshProviderPlaylists && api.getCollectionTracks){
       try{
         const found=await api.refreshProviderPlaylists(provider)
-        for(const c of found){
-          if(c.type==='playlist' && c.providerId===provider)list.push({kind:'user',name:c.name,collection:c,session})
+        for(const c of Array.isArray(found)?found:[]){
+          if(c?.type==='playlist' && c.providerId===provider && c.name)list.push({kind:'user',name:c.name,collection:c,session})
         }
       }catch{/* A provider without a library must not hide local playlists. */}
     }
@@ -124,15 +124,17 @@ export async function readLibrary(f,source,signal){
     for(;;){
       const page=await session.api.getCollectionTracks(source.collection,{limit:100,offset})
       check()
-      songs.push(...page.items)
+      const pageItems=Array.isArray(page?.items)?page.items:null
+      if(!pageItems)throw Error('音源分页不完整，请在 Folia 中打开这张歌单')
+      songs.push(...pageItems)
       if(!page.hasMore)break
-      if(!page.items.length||!Number.isSafeInteger(page.nextOffset)||page.nextOffset<=offset||songs.length>=50000)
+      if(!pageItems.length||!Number.isSafeInteger(page.nextOffset)||page.nextOffset<=offset||songs.length>=50000)
         throw Error('音源分页不完整，请在 Folia 中打开这张歌单')
       offset=page.nextOffset
     }
   }
   check()
-  if(!songs?.length)throw Error('暂无可用曲目，请检查歌单、登录或音源')
+  if(!Array.isArray(songs)||!songs.length)throw Error('暂无可用曲目，请检查歌单、登录或音源')
   const items=songs.map(libraryItem)
   const positions=new Map()
   for(const {song,raw,index} of items){
@@ -161,6 +163,7 @@ async function resolveOnline(f,items,signal){
     const batch=items.slice(i,i+50)
     const answers=await f.omni.resolveSongs(batch.map(({song:{source,id}})=>({source,id})),{signal})
     signal.throwIfAborted()
+    if(!Array.isArray(answers))return null
     for(let j=0;j<batch.length;j++){
       const a=answers[j]
       if(a?.status!=='found'||!a.song?.ref||key(a.song)!==key(batch[j].song))return null
@@ -210,8 +213,9 @@ export async function playLibraryItem(f,snapshot,item,signal){
       ok=await playItem(f,page,{...item,index:queue.length})
     return ok
   }finally{
-    const state=f.internals.stores.playback.getState()
-    if(!ok && state.playQueue===appended && !state.transitionDisplay && pb.getQueue({limit:1}).kind==='queue')
+    let state
+    try{state=f.internals?.stores?.playback?.getState?.()}catch{}
+    if(!ok && state?.playQueue===appended && !state.transitionDisplay && pb.getQueue({limit:1}).kind==='queue')
       state.replacePlayQueue(queue,false)
   }
 }

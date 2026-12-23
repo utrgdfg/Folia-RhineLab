@@ -1270,3 +1270,100 @@ test('安全与稳定性最小修复回归：SVG 驼峰保留与 ID 隔离、存
   assert.match(libSrc,/const localRef=song\.localRef\?\.songId\?song\.localRef:\{\.\.\.song\.localRef,songId:localId\}/,'localTracks 应保留 localSongId 到 localRef.songId')
 })
 
+test('二轮全量复审回归：曲库畸形响应防护、存储 SVG 加固、四元数反余弦防 NaN、SSAOPass 释放与非有限时长防护',async()=>{
+  const {buildSync}=require('esbuild')
+  const {fileURLToPath}=require('node:url')
+  const THREE=require('three')
+
+  // 1. library.mjs: 畸形 artists、null 歌单项、非法分页结构防护
+  const {libraryItem,sources,readLibrary}=await import('../src/library.mjs')
+  const item=libraryItem({providerId:'netease',id:42,name:'Song',artists:[null,{name:'Artist A'},{},undefined]},0)
+  assert.equal(item.song.id,'42')
+  assert.equal(item.song.artist,'Artist A')
+  const itemBadArtists=libraryItem({providerId:'netease',id:43,name:'Solo',artists:'not-an-array'},1)
+  assert.equal(itemBadArtists.song.artist,'')
+
+  const ctrl=new AbortController()
+  const mockFolia={
+    account:{getState:()=>({status:'signed-in',providerId:'p1',accountKey:'u1'})},
+    internals:{omni:{
+      getDailySongs:async()=>'invalid-non-array',
+      refreshProviderPlaylists:async()=>[null,{type:'playlist',providerId:'p1',name:''},{type:'playlist',providerId:'p1',name:'Valid'}],
+      getCollectionTracks:async()=>({items:null,hasMore:false}),
+    }},
+  }
+  const srcList=await sources(mockFolia,ctrl.signal)
+  assert.deepEqual(srcList.map(s=>s.name),['每日推荐','Valid'])
+  await assert.rejects(()=>readLibrary(mockFolia,srcList[0],ctrl.signal),/暂无可用曲目/)
+  await assert.rejects(()=>readLibrary(mockFolia,srcList[1],ctrl.signal),/音源分页不完整/)
+
+  // 2. ArchiveVault: 严格拒绝未闭合或含危险标签/外链的存储 SVG，保留合法 xmlns SVG
+  for(const badSvg of [
+    '<svg viewBox="0 0 10 10"><path d="M0 0h10">',
+    '<svg><foreignObject><div>x</div></foreignObject></svg>',
+    '<svg><image href="https://evil.example/a.png"/></svg>',
+    '<svg><style>@import "x";</style><path d="M0 0h1"/></svg>',
+    '<svg><use href="data:image/svg+xml,..."/><path d="M0 0h1"/></svg>',
+  ]){
+    const v=new ArchiveVault({get:async k=>k==='customLogo'?{kind:'svg',data:badSvg}:null})
+    await v.load({})
+    assert.equal(v.getCustomLogo(),null,`应拒绝危险或残缺的存储 SVG: ${badSvg}`)
+    v.dispose()
+  }
+  const goodVault=new ArchiveVault({
+    get:async k=>k==='customLogo'?{kind:'svg',data:'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0h10"/></svg>',name:'ok.svg'}:null,
+  })
+  await goodVault.load({})
+  assert.equal(goodVault.getCustomLogo()?.name,'ok.svg','带标准 xmlns 的合法闭合 SVG 应正常通过')
+  goodVault.dispose()
+
+  // 3. LoopFlight: 全帧（含 j===118 跨 pi 轴与浮点边界）矩阵元素均不得出现 NaN
+  const loopOut=buildSync({
+    entryPoints:[fileURLToPath(new URL('../src/scene/loop-flight.ts',import.meta.url))],
+    bundle:true,write:false,format:'cjs',platform:'node',target:'es2022',external:['three'],
+  })
+  const loopMod={exports:{}}
+  vm.runInNewContext(loopOut.outputFiles[0].text,{module:loopMod,exports:loopMod.exports,require:id=>id==='three'?THREE:require(id)})
+  const {LoopFlight,LOOP_FILES,START,STOP}=loopMod.exports
+  const flight=new LoopFlight()
+  const geom=new THREE.BoxGeometry(1,1,1)
+  geom.setAttribute('reveal',new THREE.InstancedBufferAttribute(new Float32Array(LOOP_FILES),1))
+  const inst=new THREE.InstancedMesh(geom,new THREE.MeshBasicMaterial(),LOOP_FILES)
+  for(let f=START;f<=STOP;f+=0.5){
+    flight.update(inst,f,0.15)
+    for(let i=0;i<inst.instanceMatrix.array.length;i++){
+      assert.ok(Number.isFinite(inst.instanceMatrix.array[i]),`帧 ${f} 下实例矩阵下标 ${i} 不得为 NaN/Infinity`)
+    }
+  }
+  inst.dispose();inst.geometry.dispose();inst.material.dispose()
+
+  // 4. SharedDepthAO.dispose: 补齐 Three.js SSAOPass 漏掉的 ssaoMaterial / noiseTexture / depthTexture 释放
+  const depthOut=buildSync({
+    entryPoints:[fileURLToPath(new URL('../src/scene/shared-depth.ts',import.meta.url))],
+    bundle:true,write:false,format:'cjs',platform:'node',target:'es2022',external:['three'],
+  })
+  const depthMod={exports:{}}
+  vm.runInNewContext(depthOut.outputFiles[0].text,{module:depthMod,exports:depthMod.exports,require:id=>id==='three'?THREE:require(id)})
+  const ao=new depthMod.exports.SharedDepthAO(new THREE.Scene(),new THREE.PerspectiveCamera(),16,16,8)
+  const disposed=[]
+  for(const [tag,res] of [['ssaoMaterial',ao.ssaoMaterial],['noiseTexture',ao.noiseTexture],['depthTexture',ao.normalRenderTarget.depthTexture],['packed',ao.packed]]){
+    res.addEventListener('dispose',()=>disposed.push(tag))
+  }
+  ao.dispose()
+  assert.deepEqual(disposed.sort(),['depthTexture','noiseTexture','packed','ssaoMaterial'])
+
+  // 5. terminal.mjs & scene.ts & document-decryption.ts 关键边界防护断言
+  const termSrc=readFileSync(new URL('../src/terminal.mjs',import.meta.url),'utf8')
+  const sceneSrc=readFileSync(new URL('../src/scene/scene.ts',import.meta.url),'utf8')
+  const docSrc=readFileSync(new URL('../src/document-decryption.ts',import.meta.url),'utf8')
+  assert.match(termSrc,/const stamp=sec=>\{const v=Number\.isFinite\(sec\)&&sec>0\?sec:0/,'stamp() 应防御 Infinity/NaN/负数秒数')
+  assert.match(termSrc,/currentDuration=Number\.isFinite\(s\.duration\)&&s\.duration>0\?s\.duration:0/,'sync() 应过滤非有限或负时长防止 seek(NaN/Infinity)')
+  assert.match(termSrc,/if\(line>=0\|\|mode==='lyrics'\)displayLyrics/,'曲目前奏打开歌词抽屉时收到 AI theme.changed 也应刷新着色')
+  assert.match(termSrc,/pref==='extraction'[\s\S]*?if\(detail\) requestAnimationFrame\(\(\)=>docDecrypt\.refresh\(\)\)/,'详情展开期切换抽出动效模式应刷新遮罩定位')
+  assert.match(termSrc,/function suspend\(\)[\s\S]*?cancelLibraryRead\(\)/,'热休眠应无条件中止挂起的曲库读取')
+  assert.match(sceneSrc,/fog\.color\.r,\s*fog\.color\.g,\s*fog\.color\.b/,'RenderState 应追踪雾效颜色变化')
+  assert.match(sceneSrc,/this\.labelCanvas\.width = this\.labelCanvas\.height = 1/,'ArchiveScene.dispose 应收缩离屏标签画布')
+  assert.match(docSrc,/classList\.remove\("document-redacted"\)/,'DocumentDecryption 清理时应移除 .document-redacted 类名')
+})
+
+

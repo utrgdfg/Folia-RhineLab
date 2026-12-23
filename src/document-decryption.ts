@@ -10,6 +10,7 @@ const REDACTION_SELECTOR =
 export class DocumentDecryption {
   private root: HTMLElement | null = null;
   private covers: Cover[] = [];
+  private redacted: HTMLElement[] = [];
   private started: number | null = null;
   private progress = 0;
 
@@ -30,10 +31,11 @@ export class DocumentDecryption {
     targets.forEach((target) => {
       if (target.hidden || target.closest("[hidden]")) return;
       if (!target.textContent?.trim()) return;
-      target.classList.add("document-redacted");
       const bounds = target.getBoundingClientRect();
       const scale = target.offsetWidth ? bounds.width / target.offsetWidth : 0;
       if (!scale || !Number.isFinite(scale)) return;
+      target.classList.add("document-redacted");
+      this.redacted.push(target);
       const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
       const lines: { x: number; y: number; right: number; bottom: number }[] =
         [];
@@ -112,5 +114,7 @@ export class DocumentDecryption {
   private remove() {
     for (const cover of this.covers) cover.window.remove();
     this.covers = [];
+    for (const el of this.redacted) el.classList.remove("document-redacted");
+    this.redacted = [];
   }
 }

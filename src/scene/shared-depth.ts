@@ -75,6 +75,9 @@ export class SharedDepthAO extends SSAOPass {
   }
   dispose() {
     super.dispose();
+    this.ssaoMaterial.dispose();
+    this.noiseTexture?.dispose();
+    this.normalRenderTarget.depthTexture?.dispose();
     this.packed.dispose();
   }
 }

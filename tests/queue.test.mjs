@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {readQueue,collections,playItem,trackOf} from '../src/queue.mjs'
+import {readQueue,collections,playItem,trackOf,key} from '../src/queue.mjs'
 
 function source(length){
   let revision=0, issued=0
@@ -66,6 +66,20 @@ test('通过公开 omni.describeSong 优先读取在线封面，本地歌曲自�
   assert.equal(tracks[1].duration,1.8)
   assert.equal(tracks[2].duration,3.2)
   assert.deepEqual(tracks.map(t=>t.coverUrl),['https://example.org/0','','folia-local://cover/2'])
+})
+test('数值与字符串曲目 ID 在 key() 与 readQueue() 中一致匹配，不丢失兜底元数据',()=>{
+  assert.equal(key({source:'netease',id:10086}),key({source:'netease',id:'10086'}))
+  assert.equal(key({source:'local',id:null,title:'T',artist:'A'}),key({source:'local',title:'T',artist:'A'}))
+  const pb={
+    getQueue:()=>({
+      length:1,currentIndex:0,kind:'queue',version:'1',
+      items:[{index:0,song:{id:10086,title:'Numeric Song',source:'netease',ref:'r1'}}],
+    }),
+  }
+  const raw={playQueue:[{id:'10086',durationMs:185000,coverUrl:'https://example.org/num.jpg'}]}
+  const [track]=readQueue(pb,{},raw).items.map(trackOf)
+  assert.equal(track.duration,185)
+  assert.equal(track.coverUrl,'https://example.org/num.jpg')
 })
 test('每首歌来自不同专辑时按队列均匀分排，绝不出现一排一首歌，且保持原队列下标顺序',()=>{
   for(const n of [1,5,12,13,21,50,125]){

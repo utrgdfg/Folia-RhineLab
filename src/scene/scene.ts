@@ -260,6 +260,8 @@ export class ArchiveScene {
     this.abortCover();
     this.assemblyUpgrade = undefined;
     this.mediaCoverCanvas.width = this.mediaCoverCanvas.height = 1;
+    this.labelCanvas.width = this.labelCanvas.height = 1;
+    this.mediaTopSpineCanvas.width = this.mediaTopSpineCanvas.height = 1;
     this.inputEvents.abort();
     this.cancelPointer();
     if (!this.sectionStrip.strip.parent) disposeThreeTree(this.sectionStrip.strip);
@@ -282,7 +284,7 @@ export class ArchiveScene {
     for (const pass of this.composer.passes) pass.dispose();
     this.composer.dispose();
     this.renderer.dispose();
-    if (!this.renderer.getContext().isContextLost()) this.renderer.forceContextLoss();
+    try { if (!this.renderer.getContext()?.isContextLost?.()) this.renderer.forceContextLoss(); } catch {}
     this.renderer.domElement.remove();
     this.loaded = false;
   }
@@ -3745,6 +3747,7 @@ export class ArchiveScene {
         this.camera.position.x, this.camera.position.y, this.camera.position.z,
         fog.near,
         fog.far,
+        fog.color.r, fog.color.g, fog.color.b,
         this.themeAmount,
         this.subduedIndex.value,
         this.printLevel, art.value,

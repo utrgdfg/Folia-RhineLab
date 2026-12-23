@@ -78,6 +78,7 @@ export class ModelViewer {
     this.disposeDeviceListener?.();
     this.request++;
     if (this.isOpen) this.finishClose(false);
+    this.study.release();
     this.controls.dispose();
     disposeThreeTree(this.scene);
     (this.scene.userData.environmentTarget as THREE.WebGLRenderTarget | undefined)?.dispose();
@@ -85,7 +86,7 @@ export class ModelViewer {
     for (const pass of this.pipeline.composer.passes) pass.dispose();
     this.pipeline.composer.dispose();
     this.renderer.dispose();
-    if (!this.renderer.getContext().isContextLost()) this.renderer.forceContextLoss();
+    try { if (!this.renderer.getContext()?.isContextLost?.()) this.renderer.forceContextLoss(); } catch {}
     this.root.remove();
   }
   setSuperPerformance(enabled: boolean) {

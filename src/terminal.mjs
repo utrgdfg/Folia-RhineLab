@@ -335,7 +335,7 @@ ${HAS_OFFICIAL_FAN_MARK?'<button type="button" data-pref="logoPreset" data-value
 <div class="opening" hidden><div class="opening-bg" aria-hidden="true"><svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice"><g fill="none" stroke-width="2.2"><path d="M-210 705C-45 705 182 704 247 567C337 377 99 306 4 435S27 680 169 631C309 584 227 314 279 111S568-113 568-113"/><path d="M1560-80C1374 114 1671 168 1601 323S1371 367 1431 480S1692 666 1559 787S1329 886 1498 1130"/><circle cx="1450" cy="648" r="346"/><circle cx="1450" cy="648" r="348"/></g></svg></div><div class="rhine-startup-stage"></div><button id="skip"><span>跳过　ESC</span>${ico.arrowUpRight}</button></div>
 </section>`
 
-const stamp=sec=>String(Math.floor((sec||0)/60)).padStart(2,'0')+':'+String(Math.floor((sec||0)%60)).padStart(2,'0')
+const stamp=sec=>{const v=Number.isFinite(sec)&&sec>0?sec:0;return String(Math.floor(v/60)).padStart(2,'0')+':'+String(Math.floor(v%60)).padStart(2,'0')}
 const no=i=>String(i+1).padStart(4,'0')
 const LOOP_ORDER=['off','all','one']
 const LOOP_LABELS={off:'顺序播放',all:'列表循环',one:'单曲循环'}
@@ -1427,7 +1427,7 @@ export async function start(root,f,signal,prefs){
     loopBtn.classList.toggle('is-on',cur!=='off')
   }
   function setBarVisual(ratio){
-    const p=Math.max(0,Math.min(1,ratio))*100
+    const p=(Number.isFinite(ratio)?Math.max(0,Math.min(1,ratio)):0)*100
     barFill.style.width=p+'%'
     barThumb.style.left=p+'%'
     barHit.setAttribute('aria-valuenow',String(Math.round(p)))
@@ -1457,10 +1457,10 @@ export async function start(root,f,signal,prefs){
       line=-1
     }
     const playing=s.state==='playing'
-    currentDuration=s.duration||0
+    currentDuration=Number.isFinite(s.duration)&&s.duration>0?s.duration:0
     const currentTrack=catalog.records[nowIndex]?.track
     const inLane=track()?.item.index===nowIndex
-    scene?.setNowPlaying({id:String(nowIndex),listId:inLane?track().listId:(currentTrack?.listId||'queue'),title:s.song?.title||'',artist:s.song?.artist||'',album:s.song?.album||'',coverUrl:currentTrack?.coverUrl||songCover(s.song)||safeCover(raw().cachedCoverUrl)||'',playing,progress:s.position,duration:s.duration})
+    scene?.setNowPlaying({id:String(nowIndex),listId:inLane?track().listId:(currentTrack?.listId||'queue'),title:s.song?.title||'',artist:s.song?.artist||'',album:s.song?.album||'',coverUrl:currentTrack?.coverUrl||songCover(s.song)||safeCover(raw().cachedCoverUrl)||'',playing,progress:s.position,duration:currentDuration})
     if(inLane)artwork()
     text('#now',s.song?.title||'未播放')
     $('#toggle').classList.toggle('is-playing',playing)
@@ -1513,7 +1513,7 @@ export async function start(root,f,signal,prefs){
   clean.push(f.events.on('playback.failed',()=>{if(!suspended)message('Folia 无法播放这首歌，请检查音源')}))
   clean.push(f.events.on('playback.volumeChanged',e=>{if(!suspended)syncVolumeUI(e)}))
   clean.push(f.events.on('playback.loopModeChanged',e=>{if(!suspended)syncLoopUI(e?.mode)}))
-  clean.push(f.events.on('theme.changed',e=>{aiTheme=e?.theme||null;if(suspended)return;applyMoodAndVaultUI();if(line>=0)displayLyrics(pb.getState().position,true)}))
+  clean.push(f.events.on('theme.changed',e=>{aiTheme=e?.theme||null;if(suspended)return;applyMoodAndVaultUI();if(line>=0||mode==='lyrics')displayLyrics(pb.getState().position,true)}))
   clean.push(f.events.on('equalizer.changed',e=>{
     if(e?.state){eqState=e.state;if(Array.isArray(eqState.gains))eqDraft=[...eqState.gains];if(!suspended&&openPopover==='eq')renderEq()}
   }))
@@ -1729,6 +1729,7 @@ export async function start(root,f,signal,prefs){
     }else if(pref==='extraction'){
       prefs.extraction=value
       scene?.setProfile(value==='profile')
+      if(detail) requestAnimationFrame(()=>docDecrypt.refresh())
     }else if(pref==='logoPreset'){
       prefs.logoPreset=value
       applyLogoUI()
@@ -2248,10 +2249,12 @@ export async function start(root,f,signal,prefs){
     f.log.error('RhineLab',String(error));scene?.dispose();scene=null;ready=false
     message('三维场景不可用 · '+error.message,0)
   }
+  if(signal.aborted)return
   function suspend(){
     if(signal.aborted||suspended) return
     suspended=true
     playRequest?.abort()
+    cancelLibraryRead()
     sound.paused=true
     sound.close()
     scene?.setPaused(true)

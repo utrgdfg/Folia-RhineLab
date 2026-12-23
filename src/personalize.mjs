@@ -155,6 +155,8 @@ const VALID_ENTRANCES = ['sea', 'click']
 const VALID_TYPEFACES = ['lab', 'modern', 'book']
 const VALID_LOGO_PRESETS = ['default', 'minimal', 'custom']
 
+const UNSAFE_STORED_SVG = /<\s*(?:script|foreignObject|iframe|object|embed|image|use|style|link|a|animate|set)\b|<\?\s*xml-stylesheet\b|<!\s*ENTITY\b|<!\s*DOCTYPE[\s\S]*?\[|\bon[a-z]+\s*=|\b(?:javascript|vbscript|https?:|ftp:|file:|data:)|@import\b|expression\s*\(/i
+
 function sanitizeStoredLogo(raw) {
   if (!raw || typeof raw !== 'object') return null
   const { kind, data } = raw
@@ -165,7 +167,11 @@ function sanitizeStoredLogo(raw) {
     return { kind: 'png', data: trimmed, name: String(raw.name || '自定义标志').slice(0, 80) }
   }
   if (kind === 'svg') {
-    if (!trimmed || trimmed.length > 256 * 1024 || !/^<\s*svg\b/i.test(trimmed) || /<\s*script\b|\bon[a-z]+\s*=|javascript\s*:/i.test(trimmed)) return null
+    if (!trimmed || trimmed.length > 256 * 1024 || !/^<\s*svg\b/i.test(trimmed) || !/<\/\s*svg\s*>$/i.test(trimmed)) return null
+    const body = trimmed
+      .replace(/<!\s*DOCTYPE\s+svg\b[^<>[\]]*>/gi, '')
+      .replace(/\bxmlns(?::[a-zA-Z_][\w.-]*)?\s*=\s*(?:"[^"]*"|'[^']*')/gi, '')
+    if (UNSAFE_STORED_SVG.test(body)) return null
     return {
       kind: 'svg',
       data: trimmed,
