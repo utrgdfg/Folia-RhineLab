@@ -13,7 +13,7 @@ function turned(inner:number, outer:number, z:number, depth:number, start=0, swe
     [inner,z+d],[inner,z+depth-d],[inner+d,z+depth],
     [outer-d,z+depth],[outer,z+depth-d],[outer,z+d],[outer-d,z],[inner+d,z],[inner,z+d]
   ].map(([r,h])=>new THREE.Vector2(r,h));
-  return new THREE.LatheGeometry(profile.reverse(),Math.max(12,Math.ceil(sweep*22)),start,sweep).rotateX(Math.PI/2);
+  return new THREE.LatheGeometry(profile.reverse(),Math.max(24,Math.ceil(sweep*48)),start,sweep).rotateX(Math.PI/2);
 }
 
 // Thin smoke glass is blended into the opaque pass so the *outer* refractor
@@ -112,6 +112,8 @@ function filmGuide(glass:THREE.Material, rim:THREE.Material) {
 }
 
 export interface MechanismState {
+  optics?:boolean;
+  idle?:boolean;
   active:boolean;
   playing:boolean;
   clarity:number;
@@ -131,11 +133,10 @@ export class CassetteMechanism {
   private tickRing=new THREE.Group();
   private subGear:THREE.Mesh;
   private subRing:THREE.Mesh;
-  private centerJewel:THREE.Mesh;
   private lightPrimary=new THREE.Color("#766d6a");
-  private darkPrimary=new THREE.Color("#c9cacc");
+  private darkPrimary=new THREE.Color("#7594aa");
   private lightSecondary=new THREE.Color("#9a9291");
-  private darkSecondary=new THREE.Color("#d1dbdc");
+  private darkSecondary=new THREE.Color("#89acbf");
   private matPrimary=new THREE.MeshStandardMaterial({metalness:.52,roughness:.3});
   private matSecondary=new THREE.MeshStandardMaterial({metalness:.36,roughness:.26});
   private matTick=new THREE.MeshBasicMaterial();
@@ -173,10 +174,6 @@ export class CassetteMechanism {
     this.opticalRing=main(turned(.516,.552,.019,.086,.16,2.37),this.matAccent);
     this.subGear=sub(turned(.448,.518,-.012,.052,1.23,5.16),this.matPinion);
     this.subRing=sub(turned(.215,.303,.028,.056),this.matAccent);
-    // The jewel is seated on the auxiliary rim, leaving the optical bore open.
-    this.centerJewel=rotor(.289,0,new THREE.SphereGeometry(.017,10,8),this.matAccent);
-    this.centerJewel.position.z=.095;
-    this.subRing.add(this.centerJewel);
     this.tickRing.position.set(MAIN_CENTER.x,MAIN_CENTER.y,.122);
     const ticks=new THREE.InstancedMesh(new THREE.BoxGeometry(.004,.036,.005),this.matTick,36);
     const mark=new THREE.Object3D();
@@ -283,13 +280,15 @@ export class CassetteMechanism {
     if (state.reduced) this.speed = this.shimmer = 0;
     this.scanPhase += mid * dt * 1.25;
     const wake = THREE.MathUtils.clamp(0.35 + state.clarity * 0.65, 0, 1);
+    const idleSpeed=state.optics ? (state.idle ? .26 : 0) : .14;
+    const drive=.42+bass*.68+this.impact*2.6+this.shimmer*.18;
     const targetSpeed =
       state.reduced || !state.active
         ? 0
-        : (state.playing ? 0.42 + bass * 0.68 + this.impact * 2.6 + this.shimmer * 0.18 : 0.14) * wake;
+        : (state.playing ? drive : idleSpeed) * wake;
 
     // Flywheel-like inertia: smooth spin-up and gentle coast-down.
-    const rate = targetSpeed > this.speed ? 9 : 3.4;
+    const rate = state.optics ? (targetSpeed>this.speed?22:6) : (targetSpeed > this.speed ? 9 : 3.4);
     this.speed += (targetSpeed - this.speed) * (1 - Math.exp(-Math.min(dt, 0.08) * rate));
     if (Math.abs(this.speed) < 0.0005 && targetSpeed === 0) this.speed = 0;
 
@@ -324,7 +323,5 @@ export class CassetteMechanism {
     this.matPinion.color.multiplyScalar(.74);
     this.matPinion.emissive.copy(this.accentColor);
     this.matPinion.emissiveIntensity = this.shimmer * .26;
-    const jewelScale = 1 + this.shimmer * .2 + this.impact * .06;
-    this.centerJewel.scale.set(jewelScale, jewelScale, 1);
   }
 }

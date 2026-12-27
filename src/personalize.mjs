@@ -184,10 +184,21 @@ function sanitizeStoredLogo(raw) {
 
 // Persistent preferences & per-song dossier vault backed by folium.storage (with memory fallback).
 function terminalPrefs(input) {
+  const percent=(n,min,max,fallback)=>Number.isFinite(n)?Math.min(max,Math.max(min,Math.round(n))):fallback
   return {
     glass: ['clear','frost','crystal'].includes(input?.glass) ? input.glass : 'classic',
     sound: input?.sound === true,
     keepIdleCovers: input?.keepIdleCovers === true,
+    detailNotes: input?.detailNotes === true,
+    detailTilt: input?.detailTilt !== false,
+    coreFollow: input?.coreFollow !== false,
+    ringIdle: input?.ringIdle !== false,
+    rhythmStrength: percent(input?.rhythmStrength,0,200,100),
+    rhythmRange: percent(input?.rhythmRange,10,100,76),
+    idleAmount: percent(input?.idleAmount,0,180,100),
+    loopLabels: input?.loopLabels === true,
+    loopFollow: input?.loopFollow === true,
+    loopRhythm: input?.loopRhythm === true,
     soundVolume: Number.isFinite(input?.soundVolume) ? Math.min(1,Math.max(0,input.soundVolume)) : .35,
   }
 }

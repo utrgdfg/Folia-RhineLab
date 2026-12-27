@@ -32,7 +32,7 @@ export function profileMotion(time:number){
     focus:1-smooth((time-.25)/.43),
     axis:smooth((time-2.49)/.22),
     strip:smooth((time-2.46)/.68),
-    readout:smooth((time-3.37)/.41),
+    readout:time>=PROFILE_END?1:smooth((time-3.37)/.41),
     // Use a longer lens until the section view needs visible perspective.
     distance:1/THREE.MathUtils.lerp(1/72,1/11.8,dock),
     span:THREE.MathUtils.lerp(6.53,6.15,turn),
@@ -41,6 +41,16 @@ export function profileMotion(time:number){
 }
 
 export const FILE_DURATION=1.56
+// Clip frames 762–856. The old plate and glass separate, then the new
+// plate waits on the right before landing. Compress the empty hold for music.
+export function profileChange(t:number,left:number,fromPane=0,fromBadge=0,fromIndex=1){
+  const incoming=t>=.31
+  const pane=incoming ? .78*(1-smooth((t-.58)/.56)) : fromPane+(.78-fromPane)*smooth(t/.31)
+  const stop=.70-left
+  const badge=incoming ? stop*(1-smooth((t-.72)/.46))+.34*(1-THREE.MathUtils.clamp((t-.31)/.34,0,1))**3
+    : fromBadge-(fromBadge+.42)*smooth(t/.25)
+  return {pane,badge,incoming,index:fromIndex*(1-smooth(t/.24))+smooth((t-.83)/.43),done:t>=1.26}
+}
 type Pose=ReturnType<typeof profileMotion>
 const mix=THREE.MathUtils.lerp
 
@@ -112,8 +122,7 @@ export class ProfilePlane {
   }
 }
 
-// A separate curved index strip, matching the lower left arc of the profile.
-// One draw call, positioned in camera space; no song textures or extra renderer.
+// Lower-left ribbon. Timing is in the supplied clip's 30 fps timebase.
 export function profileStrip(){
   const material=new THREE.ShaderMaterial({
     uniforms:{dark:{value:0}},
@@ -122,22 +131,29 @@ export function profileStrip(){
     fragmentShader:`varying vec2 st; uniform float dark;
     void main(){
       vec2 p=st-.5;
+      float px=max(.002,max(fwidth(p.x),fwidth(p.y)));
       float rim=min(.5-abs(p.x),.5-abs(p.y));
-      float lip=1.-smoothstep(.002,.026,rim);
-      float shine=smoothstep(.16,.51,p.x-.32*p.y);
+      float alphaEdge=smoothstep(0.,px*1.35,rim);
+      float lip=1.-smoothstep(.003,.024+px,rim);
+      float thicknessBand=1.-smoothstep(.018,.048,rim);
+      float shine=smoothstep(.10,.52,p.x-.30*p.y);
       vec2 u=p*vec2(1.,.74);
       float f=dot(u,u)*dot(u,u)-.047*(u.x*u.x-u.y*u.y);
-      float seal=1.-smoothstep(.015,.028,abs(f)/max(.001,length(4.*u*dot(u,u)-.094*vec2(u.x,-u.y))));
-      float rivet=1.-smoothstep(.018,.034,length((abs(p)-vec2(.45,.43))*vec2(1.,.74)));
-      vec3 body=mix(vec3(.375,.349,.294),vec3(1.16,1.13,1.09),.51+.47*sin(5.*p.x-2.*p.y));
-      body=mix(body,vec3(.024,.044,.05),dark);
-      body+=vec3(.8,.79,.74)*(lip+shine*.92+seal*1.21)*mix(1.,.35,dark);
-      gl_FragColor=vec4(body*(1.-.72*rivet),.86);
+      float dSeal=abs(f)/max(.001,length(4.*u*dot(u,u)-.094*vec2(u.x,-u.y)));
+      float seal=1.-smoothstep(.008,.017+px*.8,dSeal);
+      float dRivet=length((abs(p)-vec2(.44,.42))*vec2(1.,.74));
+      float rivet=1.-smoothstep(.016,.028+px,dRivet);
+      vec3 body=mix(vec3(.41,.36,.29),vec3(1.34,1.29,1.18),smoothstep(-.36,.46,p.x+.16*p.y));
+      body=mix(body,vec3(.028,.055,.086),dark);
+      body+=mix(vec3(.78,.77,.73),vec3(.085,.122,.162),dark)*(lip*1.05+thicknessBand*.26+shine*.72+seal*1.9);
+      body+=dark*vec3(.11,.042,.008)*seal;
+      gl_FragColor=vec4(body*(1.-.62*rivet),.85*alphaEdge);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
     }`,transparent:true,side:THREE.DoubleSide,depthWrite:false
   })
-  const strip=new THREE.InstancedMesh(new THREE.PlaneGeometry(1,.74),material,16)
+  const count=18
+  const strip=new THREE.InstancedMesh(new THREE.PlaneGeometry(1,.74),material,count)
   strip.visible=false
   strip.frustumCulled=false
   strip.userData.excludeFromAO=true
@@ -145,16 +161,33 @@ export function profileStrip(){
   strip.matrixAutoUpdate=false
   const item=new THREE.Object3D()
   strip.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
-  let travel=0
+  let clock=0
+  const waveEase=(v:number)=>{
+    const c=THREE.MathUtils.clamp(v,0,1)
+    return c*c*c*(c*(c*6-15)+10)
+  }
   function place(dt:number){
-    travel=(travel+dt*.108)%1
-    // Back-to-front order remains fixed. Each leaf rolls as it goes
-    // around the bend, and wraps outside the visible frame at either end.
+    clock+=Math.max(0,dt)
+    const frame=clock*30%465
+    // The two turn/return waves happen at rest. The long advance is a
+    // separate shot (frames 348–445), with a faster attack and a long coast.
+    const progress=THREE.MathUtils.clamp((frame-348)/97,0,1)
+    const travel=18*waveEase(1-(1-progress)**1.5)%1
+    const phase=frame-(frame>=190?165:0)
     for(let i=0;i<strip.count;i++){
-      const t=(i+travel)/12.4-.086
-      item.position.set(-.55+4.04*t-.89*t*t,-.83*t-1.78*t*t,.26*t)
-      item.rotation.set(-.28+.55*Math.sin(t*5.2),.72-.83*t,-.56+.61*t)
-      item.scale.setScalar(.69+.23*t)
+      const u=i-8+travel
+      const turn=waveEase((phase-73+3.65*u)/24)
+      const settle=waveEase((phase-137+3.2*u)/20)
+      const twist=turn*(1-settle)
+      // Centres and spacing along the observed arc, in a 1278×720 frame.
+      const x=258+u*(42.2-u*(1.86+.08*u))
+      const y=522+u*(33.4+u*(1.5+.028*u))
+      item.position.set(x,360-y,0)
+      // Roll in the card's own plane. Its short edge becomes the leading
+      // edge, and the infinity mark rotates with it, not against the wave.
+      item.rotation.set(.34+.016*u,.48-.026*u,-.16-.025*u,'ZXY')
+      item.rotateZ((.99-.03*u)*twist)
+      item.scale.setScalar(129+4.9*u+twist*3)
       item.updateMatrix()
       strip.setMatrixAt(i,item.matrix)
     }
@@ -163,11 +196,11 @@ export function profileStrip(){
   const local=new THREE.Matrix4()
   function update(camera:THREE.PerspectiveCamera,level:number,dark:number,dt:number){
     strip.visible=level>0
-    if(!strip.visible)return
+    if(!strip.visible){clock=0;return}
     place(dt)
     const height=20*Math.tan(camera.fov*Math.PI/360)
-    const size=height*.199
-    local.makeScale(size,size,size).setPosition(-.496*height*camera.aspect,(-.012-.45*(1-level))*height,-10)
+    const size=height/720
+    local.makeScale(size,size,size).setPosition(-.5*height*camera.aspect,-.45*(1-level)*height,-10)
     strip.matrix.multiplyMatrices(camera.matrixWorld,local)
     strip.matrixWorldNeedsUpdate=true
     material.uniforms.dark.value=dark

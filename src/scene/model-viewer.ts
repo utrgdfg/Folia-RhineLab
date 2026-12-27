@@ -6,6 +6,8 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { createArchiveLighting } from "./archive-lighting";
 import { damp, layerTravel } from "./motion";
 import { OpticalStudy, type StudyMode } from "./optical-study";
+import { StudyPassage, holdStudy, type ShelfView } from "./study-passage";
+import { LoopLabels } from "./loop-labels";
 import { ViewerCameraMotion } from "./viewer-camera";
 import { normalizeQuality, type RenderQuality } from "./render-quality";
 import {
@@ -34,6 +36,7 @@ const PARTS = [
 
 type ModelSource = {
   model: THREE.Group;
+  refreshLabel?: () => void;
   dispose: () => void;
   setClarity?: (value: number) => void;
   updateMechanism?: (
@@ -43,12 +46,38 @@ type ModelSource = {
     dark: number,
     reduced: boolean,
     accentHex?: string,
+    optics?: boolean,
+    idle?: boolean,
   ) => void;
 };
 export class ModelViewer {
   private themeAmount = 0;
   private mechPlaying = false;
   private mechBands = quietBands();
+  private accents = quietBands();
+  private infinityRhythm = false;
+  loopLabels=false;
+  labelMarginLeft=0;
+  labelMarginRight=0;
+  private labels?:LoopLabels;
+  private ringIdle = true;
+  private coreFollow = true;
+  private infinityFollow = false;
+  private pointer = new THREE.Vector2();
+  private parallax = new THREE.Vector2();
+  setCoreFollow(enabled:boolean) {
+    this.coreFollow=enabled;
+    if(!enabled && this.study.mode!=="infinity")this.pointer.set(0,0);
+  }
+  setInfinityFollow(enabled:boolean) {
+    this.infinityFollow=enabled;
+    if(!enabled && this.study.mode==="infinity")this.pointer.set(0,0);
+  }
+  setFile(id:string,title:string){
+    this.source?.refreshLabel?.();
+    this.root.querySelector("#viewer-title")!.textContent=title;
+    this.root.querySelector("#viewer-file")!.textContent="FILE "+id+" / INTERNAL DATABASE";
+  }
   private mechAccent = "#c9621d";
   private aaStyle: "crisp" | "soft" = "crisp";
   setTheme(value: number) {
@@ -57,9 +86,12 @@ export class ModelViewer {
   setAccentColor(hex: string) {
     if (hex) this.mechAccent = hex;
   }
-  setPlaybackState(playing: boolean, bands: MusicBands) {
+  setPlaybackState(playing: boolean, bands: MusicBands, accents=bands, infinityRhythm=false, ringIdle=true) {
     this.mechPlaying = playing;
     this.mechBands = bands;
+    this.accents=accents;
+    this.infinityRhythm=infinityRhythm;
+    this.ringIdle=ringIdle;
   }
   readonly root: HTMLElement;
   private canvasHost: HTMLElement;
@@ -73,6 +105,7 @@ export class ModelViewer {
   private readonly markLost = () => { this.contextLost = true; };
   get needsReplacement() { return this.contextLost; }
   get canReopen() { return this.isOpen && !this.closing; }
+  get activeStudy() { return this.source ? this.study.mode : this.requestedStudy; }
   dispose() {
     this.renderer.domElement.removeEventListener("webglcontextlost", this.markLost);
     this.disposeDeviceListener?.();
@@ -102,6 +135,14 @@ export class ModelViewer {
   private cameraMotion = new ViewerCameraMotion(this.camera);
   private controls: OrbitControls;
   private source?: ModelSource;
+  private requestedStudy: StudyMode = "case";
+  private pendingExplode = false;
+  showStudy(mode: StudyMode) {
+    if(mode!=="case")this.pendingExplode=false;
+    this.requestedStudy = mode;
+    if (this.source && !this.loading && !this.closing && !this.passage && this.study.mode !== mode)
+      this.selectStudy(mode);
+  }
   private groups = new Map<string, THREE.Group>();
   private spread = { value: 0, velocity: 0 };
   private targetSpread = 0;
@@ -113,14 +154,16 @@ export class ModelViewer {
   private motion: MotionPreferences = fullMotion();
   private loading = false;
   private closing = false;
-  private transitions: Animation[] = [];
+  private passage?: StudyPassage;
+  private origin?: ShelfView;
+  private destination: ShelfView = "archive";
+  private closeAfterStudy = false;
+  onReturn?: (destination:ShelfView) => void;
   private disposeDeviceListener?: () => void;
-  private modelTransition?: Animation;
-  private transitionId = 0;
   private status = "";
   private opener: HTMLElement | null = null;
   private siblings: { node: HTMLElement; inert: boolean }[] = [];
-  private initialCamera = new THREE.Vector3(7.2, 3.8, 12);
+  private initialCamera = new THREE.Vector3(4.5, 2.2, 13.3);
   private onClose: () => void;
   private provider?: () => Promise<ModelSource>;
   isOpen = false;
@@ -141,9 +184,6 @@ export class ModelViewer {
     this.root.setAttribute("aria-labelledby", "viewer-title");
     this.root.innerHTML = `
       <div class="viewer-canvas"></div>
-      <div class="loop-caption" aria-hidden="true"><strong>RHINE LAB</strong><small>SYNTHESIZE INFORMATION</small><span>ANALYSIS　OS</span>
-        <svg viewBox="0 0 1600 900" preserveAspectRatio="none"><path d="M140 399H290L447 536H698L800 450"/><circle cx="447" cy="536" r="6"/><circle cx="800" cy="450" r="6"/></svg>
-        <b>MUSIC ARCHIVE</b><em>FOLIA　/　RHINE LAB</em></div>
       <div class="scene-atmosphere viewer-atmosphere" aria-hidden="true"></div>
       <header class="viewer-header">
         <button class="viewer-back" data-viewer="close">← <span>返回档案</span><kbd>ESC</kbd></button>
@@ -151,7 +191,7 @@ export class ModelViewer {
         <span class="viewer-index">360<span>°</span></span>
       </header>
       <div class="viewer-surface" role="group" aria-label="玻璃模式"><button data-viewer="clear" aria-pressed="true">清晰</button><button data-viewer="frosted" aria-pressed="false">磨砂</button></div>
-      <nav class="viewer-studies" aria-label="场景演示"><button data-viewer="optics" aria-pressed="false">双环特写</button><button data-viewer="infinity" aria-pressed="false">∞ 档案阵列</button></nav>
+      <nav class="viewer-studies" aria-label="场景演示"><button data-viewer="optics" aria-pressed="false">双环特写</button><button data-viewer="infinity" aria-pressed="false">∞ 档案阵列</button><button data-viewer="switch-back">档案墙</button></nav>
       <aside class="viewer-parts" aria-label="模型装配结构"><div>ASSEMBLY / 装配结构</div>${PARTS.map((p, i) => `<p><span>${String(i + 1).padStart(2, "0")}</span><strong>${p.label}</strong><small>${p.en}</small></p>`).join("")}</aside>
       <div class="viewer-loading" role="status"><span>正在载入模型…</span><button data-viewer="retry" hidden>重新载入 ↗</button></div>
       <footer class="viewer-footer">
@@ -219,19 +259,24 @@ export class ModelViewer {
         "[data-viewer]",
       )?.dataset.viewer;
       if (action === "close") this.close();
+      if (action === "switch-back") this.close(this.destination==="detail"?"archive":"detail");
       if (action === "retry") void this.load();
       if (this.loading || !this.source) return;
       if (action === "optics" || action === "infinity") {
-        this.selectStudy(this.study.mode===action?"case":action);
+        this.showStudy(this.requestedStudy===action?"case":action);
         this.onSound("tick");
         return;
       }
       if (action === "clear" || action === "frosted") {
-        if(this.study.mode!=="case") this.selectStudy("case");
+        this.showStudy("case");
         this.setSurface(action === "clear");
         this.onSound("tick");
       }
-      if ((action==="explode"||action==="assemble")&&this.study.mode!=="case") this.selectStudy("case");
+      if (action==="explode"||action==="assemble") {
+        this.pendingExplode=action==="explode" && this.study.mode!=="case" && !!this.passage;
+        this.showStudy("case");
+        if(this.pendingExplode)return;
+      }
       if (action === "explode" && this.targetSpread !== 1) {
         this.setExploded(true);
         this.onSound("explode");
@@ -241,12 +286,19 @@ export class ModelViewer {
         this.onSound("assemble");
       }
       if (action === "reset") {
-        if(this.study.mode!=="case")this.selectStudy("case");
+        if(this.study.mode!=="case" || this.passage)this.showStudy("case");
         else this.resetView();
         this.onSound("tick");
       }
     });
     this.root.addEventListener("keydown", (event) => this.keydown(event));
+    this.root.addEventListener("pointermove",event=>{
+      const follow=this.study.mode==="infinity"?this.infinityFollow:this.coreFollow;
+      if(!follow || event.buttons || event.pointerType!=="mouse")return;
+      const rect=this.root.getBoundingClientRect();
+      if (rect.width && rect.height) this.pointer.set(2*(event.clientX-rect.left)/rect.width-1,1-2*(event.clientY-rect.top)/rect.height);
+    });
+    this.root.addEventListener("pointerleave",()=>this.pointer.set(0,0));
   }
 
   setMotion(value: MotionPreferences) {
@@ -259,18 +311,11 @@ export class ModelViewer {
       ? "full"
       : "reduced";
     if (!value.surfaceTransitions && this.isOpen) {
-      // Settle the current lifecycle synchronously and invalidate its callbacks.
-      this.transitionId++;
+      this.clearPassage();
       if (this.closing) this.finishClose();
-      else {
-        this.transitions.forEach((animation) => animation.cancel());
-        this.transitions = [];
-        this.root.dataset.transition = "open";
-      }
+      else this.root.dataset.transition = "open";
     }
     if (!value.viewerModelTransition) {
-      this.modelTransition?.cancel();
-      this.modelTransition = undefined;
       this.clarity = { value: this.targetClarity, velocity: 0 };
       this.spread = { value: this.targetSpread, velocity: 0 };
     }
@@ -281,8 +326,12 @@ export class ModelViewer {
     title: string,
     provider: () => Promise<ModelSource>,
     reduced: boolean,
+    origin?: ShelfView,
   ) {
     if (this.isOpen) return;
+    this.origin = origin;
+    this.destination = origin ?? "archive";
+    this.root.querySelector('[data-viewer="switch-back"]')!.textContent=origin==="detail"?"回到档案墙":"查看档案袋";
     this.isOpen = true;
     this.closing = false;
     this.reduced = reduced;
@@ -301,9 +350,9 @@ export class ModelViewer {
     this.study.select("case",this.controlCamera,this.controls.target,reduced);
     this.root.dataset.study="case";
     for(const b of this.root.querySelectorAll(".viewer-studies button"))b.setAttribute("aria-pressed","false");
-    this.root.querySelector("#viewer-title")!.textContent = title;
-    this.root.querySelector("#viewer-file")!.textContent =
-      "FILE " + id + " / INTERNAL DATABASE";
+    this.setFile(id,title);
+    this.pointer.set(0,0);
+    this.parallax.set(0,0);
     this.spread = { value: 0, velocity: 0 };
     this.targetSpread = 0;
     this.clarity = { value: 1, velocity: 0 };
@@ -313,7 +362,7 @@ export class ModelViewer {
     this.resetView(false);
     this.resize();
     this.renderer.domElement.focus({ preventScroll: true });
-    this.enter();
+    this.root.style.visibility = this.origin ? "hidden" : "";
     void this.load();
   }
 
@@ -353,124 +402,85 @@ export class ModelViewer {
       this.setButtonsDisabled(false);
       this.setExploded(false);
       this.setStatus("已组装");
-      // Render before revealing the canvas so a new model never flashes in.
+      if (this.requestedStudy !== "case") this.selectStudy(this.requestedStudy, true);
+      // Opening starts only once the first 3D pose can replace the live rack.
+      if (this.origin && this.motion.surfaceTransitions)
+        this.passage = new StudyPassage(this.root,this.origin,this.requestedStudy);
       this.update(this.lastTime);
-      if (this.motion.viewerModelTransition)
-        this.modelTransition = this.canvasHost.animate(
-          [
-            { opacity: 0, transform: "scale(0.97)" },
-            { opacity: 1, transform: "scale(1)" },
-          ],
-          { duration: 380, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-        );
+      this.root.style.visibility = "";
+      this.renderer.domElement.focus({preventScroll:true});
+      if (!this.passage) this.covered();
     } catch (error) {
       if (!this.isOpen || this.closing || ticket !== this.request) return;
       this.loading = false;
       loading.querySelector("span")!.textContent = "模型载入失败，请重试";
+      this.root.style.visibility = "";
       loading.querySelector<HTMLElement>("button")!.hidden = false;
       console.error("Model viewer failed to load", error);
     }
   }
 
-  private enter() {
-    const ticket = ++this.transitionId;
-    this.transitions.forEach((animation) => animation.cancel());
-    this.transitions = [];
-    if (!this.motion.surfaceTransitions) {
-      this.root.dataset.transition = "open";
-      return;
-    }
-    const fade = this.root.animate([{ opacity: 0 }, { opacity: 1 }], {
-      duration: 320,
-      easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-    });
-    this.transitions.push(fade);
-    for (const selector of [
-      ".viewer-header",
-      ".viewer-footer",
-      ".viewer-state",
-    ]) {
-      const element = this.root.querySelector<HTMLElement>(selector)!;
-      this.transitions.push(
-        element.animate(
-          [
-            { opacity: 0, translate: "0 10px" },
-            { opacity: 1, translate: "0 0" },
-          ],
-          {
-            duration: 300,
-            delay: 60,
-            fill: "backwards",
-            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
-          },
-        ),
-      );
-    }
-    void fade.finished
-      .then(() => {
-        if (ticket === this.transitionId) this.root.dataset.transition = "open";
-      })
-      .catch(() => {});
+  private clearPassage() {
+    this.passage?.dispose();
+    this.passage = undefined;
   }
 
-  close() {
+  private covered() {
+    this.root.dataset.transition = "open";
+  }
+
+  close(destination = this.destination) {
     if (!this.isOpen || this.closing) return;
+    this.destination = destination;
+    this.onReturn?.(destination);
     this.closing = true;
     this.request++;
     this.loading = false;
     this.controls.enabled = false;
     this.setButtonsDisabled(true);
-    const ticket = ++this.transitionId;
-    // Capture the current fade when Escape interrupts opening.
-    const opacity = getComputedStyle(this.root).opacity;
-    const canvasStyle = getComputedStyle(this.canvasHost);
-    const canvasOpacity = canvasStyle.opacity;
-    const transform = canvasStyle.transform;
-    this.modelTransition?.cancel();
-    this.modelTransition = undefined;
-    this.transitions.forEach((animation) => animation.cancel());
-    this.transitions = [];
+    const opening = this.root.dataset.transition === "opening";
     this.root.dataset.transition = "closing";
-    if (!this.motion.surfaceTransitions) {
+    if (!this.motion.surfaceTransitions || !this.source) {
       this.finishClose();
-      return;
+    } else if (this.passage && opening) {
+      // A quick back gesture retraces the visible part of the entrance.
+      this.passage.reversing = true;
+    } else if (this.passage) {
+      this.closeAfterStudy = true;
+    } else {
+      this.passage = new StudyPassage(this.root,this.study.mode,destination);
     }
-    const fade = this.root.animate([{ opacity }, { opacity: 0 }], {
-      duration: 220,
-      easing: "cubic-bezier(0.4, 0, 1, 1)",
-      fill: "forwards",
-    });
-    this.transitions.push(
-      fade,
-      this.canvasHost.animate(
-        [
-          { transform, opacity: canvasOpacity },
-          { transform: "scale(0.97)", opacity: 0 },
-        ],
-        {
-          duration: 220,
-          easing: "cubic-bezier(0.4, 0, 1, 1)",
-          fill: "forwards",
-        },
-      ),
-    );
-    void fade.finished
-      .then(() => {
-        if (ticket === this.transitionId) this.finishClose();
-      })
-      .catch(() => {});
+  }
+
+  private advancePassage(dt:number) {
+    if (this.passage?.frame(dt)) {
+      this.clearPassage();
+      if (this.closeAfterStudy) {
+        this.closeAfterStudy = false;
+        this.passage = new StudyPassage(this.root,this.study.mode,this.destination);
+      } else if (this.closing) {
+        this.finishClose();
+        return;
+      } else if (this.root.dataset.transition === "opening") this.covered();
+    }
+    // Collapse rapid mode changes to the last choice without ever flashing
+    // the intermediate 360-degree model.
+    if (!this.passage && this.canReopen && this.source && this.study.mode !== this.requestedStudy)
+      this.selectStudy(this.requestedStudy);
   }
 
   private finishClose(restoreFocus = true) {
+    this.requestedStudy = "case";
+    this.pendingExplode = false;
     // Keep rendering and retain modal focus until the visible exit completes.
     this.isOpen = false;
     this.closing = false;
     this.root.hidden = true;
     this.root.dataset.transition = "closed";
-    this.modelTransition?.cancel();
-    this.modelTransition = undefined;
-    this.transitions.forEach((animation) => animation.cancel());
-    this.transitions = [];
+    this.labels?.reset();
+    this.clearPassage();
+    this.closeAfterStudy = false;
+    this.root.style.visibility = "";
     if (this.source) {
       this.scene.remove(this.source.model);
       this.source.dispose();
@@ -510,24 +520,32 @@ export class ModelViewer {
     if (!this.motion.viewerModelTransition)
       this.clarity = { value: this.targetClarity, velocity: 0 };
   }
-  private selectStudy(mode: StudyMode) {
+  private selectStudy(mode: StudyMode, initial = false) {
+    const from = this.study.mode;
+    this.requestedStudy = mode;
+    if (!initial && this.motion.surfaceTransitions && from !== mode) {
+      this.clearPassage();
+      // WebGL clears its default buffer after composition. Redraw and copy
+      // within the same task, with no readPixels or preserveDrawingBuffer.
+      this.draw();
+      const plate = holdStudy(this.renderer.domElement);
+      if (plate) {
+        const hub = from==="optics" ? this.projectHub() : undefined;
+        this.passage = new StudyPassage(this.root,from,mode,plate,hub);
+      }
+    }
+    this.labels?.reset();
     this.interruptReset();
+    this.pointer.set(0,0);
+    this.parallax.set(0,0);
     this.setExploded(false);
     this.spread.value=this.spread.velocity=0;
     this.root.dataset.study=mode;
     this.source?.model.traverse(child=>{
-      if (!child.userData.probe) return;
-      const studying=mode==="optics";
-      if(child instanceof THREE.Mesh && child.geometry.type==="CylinderGeometry"){
-        child.scale.z=studying ? 2.35 : 1;
-        child.position.z=studying ? .165 : .061;
-      }else{
-        child.scale.setScalar(studying ? .54 : 1);
-        child.rotation.set(studying ? Math.PI/2 : .23,0,studying ? 0 : 1.91);
-        child.position.z=studying ? .352 : .129;
-      }
+      if(child.userData.probe)child.visible=mode!=="optics";
     });
     this.controls.minDistance=mode==="infinity"?1.15:5
+    if (from==="infinity" && mode==="optics") this.resetView(false);
     this.study.select(mode,this.controlCamera,this.controls.target,this.reduced);
     if(mode==="infinity"){
       this.study.prepareLoop(this.renderer,this.camera);
@@ -535,11 +553,20 @@ export class ModelViewer {
     }
     for (const b of this.root.querySelectorAll<HTMLElement>(".viewer-studies button"))
       b.setAttribute("aria-pressed",String(b.dataset.viewer===mode));
-    if(mode==="case")this.resetView();
-    if(!this.reduced) {
-      this.modelTransition?.cancel();
-      this.modelTransition=this.canvasHost.animate([{opacity:.16},{opacity:1}],{duration:470,easing:"ease-out"});
+    if(mode==="case"){
+      this.resetView();
+      if(this.pendingExplode){
+        this.pendingExplode=false;
+        this.setExploded(true);
+        this.onSound("explode");
+      }
     }
+  }
+  private projectHub() {
+    const point = new THREE.Vector3(-.425,-.05,0)
+      .applyMatrix4(this.scene.matrixWorld).project(this.camera);
+    if (Math.abs(point.x)<.95 && Math.abs(point.y)<.95 && Math.abs(point.z)<1)
+      return {x:50*(1+point.x),y:50*(1-point.y)};
   }
   private setExploded(value: boolean) {
     this.targetSpread = value ? 1 : 0;
@@ -563,6 +590,7 @@ export class ModelViewer {
     }
   }
   private resetView(animated = true) {
+    this.pointer.set(0,0);
     this.controls.enabled = false;
     this.controls.enableDamping = false;
     this.controls.update();
@@ -613,7 +641,7 @@ export class ModelViewer {
     if (!this.source || this.loading) return;
     if (event.key === "Home") {
       event.preventDefault();
-      if(this.study.mode!=="case")this.selectStudy("case");
+      if(this.study.mode!=="case" || this.passage)this.showStudy("case");
       else this.resetView();
       this.onSound("tick");
       return;
@@ -722,6 +750,8 @@ export class ModelViewer {
     });
     const dt = Math.max(0,Math.min(this.lastTime ? time - this.lastTime : 1 / 60, 0.05));
     this.lastTime = time;
+    this.advancePassage(dt);
+    if (!this.isOpen) return;
     if (this.source) {
       damp(this.clarity, this.targetClarity, 8, dt);
       if (
@@ -754,6 +784,7 @@ export class ModelViewer {
         group.scale.z=exposed ? 2.15 : 1;
         group.position.z=layerTravel(this.spread.value,part.depth);
       }
+      const optics=this.study.mode==="optics";
       this.source.updateMechanism?.(
         dt,
         this.mechPlaying,
@@ -761,9 +792,12 @@ export class ModelViewer {
         this.themeAmount,
         this.reduced,
         this.mechAccent,
+        optics,
+        this.ringIdle,
       );
     }
-    this.study.update(dt,this.controlCamera,this.controls.target,this.themeAmount,this.reduced,this.camera.aspect<1.05);
+    this.study.update(dt,this.controlCamera,this.controls.target,this.themeAmount,this.reduced,
+      this.infinityRhythm ? this.accents : undefined);
     this.root.classList.toggle("crossing",this.study.crossing);
     this.controls.update();
     this.cameraMotion.update(
@@ -772,13 +806,36 @@ export class ModelViewer {
       dt,
       this.reduced,
     );
-    const portrait =
-      this.root.closest<HTMLElement>("[data-layout]")?.dataset.layout ===
-      "portrait";
-    const zoom = portrait && this.study.mode==="case"
+    // Perturb only the rendered camera. OrbitControls and the reset pose
+    // never integrate this offset, even when the cursor sits at the edge.
+    const loop=this.study.mode==="infinity";
+    if(!this.reduced && (!loop || this.study.crossing)){
+      this.parallax.lerp(this.pointer,1-Math.exp(-dt*5.5));
+      if(this.parallax.lengthSq()<1e-8)this.parallax.set(0,0);
+      const c=this.camera, focus=this.cameraMotion.focus;
+      const radius=c.position.distanceTo(focus);
+      if(loop){
+        // Orbit in the current view's axes after the dolly, even after a manual drag.
+        if(this.parallax.lengthSq()){
+          c.position.copy(focus);
+          c.rotateY(.085*this.parallax.x);
+          c.rotateX(-.045*this.parallax.y);
+          c.translateZ(radius);
+        }
+      }else{
+        c.position.sub(focus);
+        c.position.x+=radius*.052*this.parallax.x;
+        c.position.y+=radius*.036*this.parallax.y;
+        c.position.setLength(radius).add(focus);
+        c.lookAt(focus);
+      }
+    }
+    const portrait = this.camera.aspect < .85;
+    const zoom = (portrait && this.study.mode==="case"
       ? Math.min(1.15, this.camera.aspect / 0.85) /
         (1 + 0.08 * this.spread.value)
-      : 1;
+      : 1) * (this.passage?.zoom ?? 1);
+    if (this.passage) this.camera.rotateZ(this.passage.roll);
     if (this.camera.zoom !== zoom) {
       this.camera.zoom = zoom;
       this.controlCamera.zoom = zoom;
@@ -791,6 +848,14 @@ export class ModelViewer {
     const objectDistance = this.camera.position.length();
     fog.near = Math.max(0, objectDistance - 1);
     fog.far = objectDistance + 12;
+    this.draw();
+    if(this.loopLabels && this.study.crossing && !this.closing){
+      this.labels??=new LoopLabels(this.root);
+      this.labels.update(this.study,dt,this.reduced,this.labelMarginLeft,this.labelMarginRight);
+    }else this.labels?.reset();
+  }
+
+  private draw() {
     if(this.study.mode==="infinity"){
       this.study.renderLoop(this.renderer,this.camera);
       return;

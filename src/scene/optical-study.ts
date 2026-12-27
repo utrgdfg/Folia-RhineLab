@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import {LoopFlight,START,STOP} from "./loop-flight";
 import {createLoop,LoopGlass} from "./loop-glass";
+import {MusicCurve,type MusicBands} from "./archive-play-motion";
 
 const unit = (x:number) => THREE.MathUtils.smootherstep(x,0,1);
 export type StudyMode = "case"|"optics"|"infinity";
@@ -40,13 +41,13 @@ export function studyGrid(){
         float footprint=1.-smoothstep(.44,1.46,abs(d));
         vec2 bent=paper+radial/max(length(radial),.001)*d*footprint*.024;
         vec2 cell=bent*6.25;
-        float grid=.61*ruling(cell,2.15)+.098*ruling(cell*.2,2.);
+        float grid=.32*ruling(cell,1.55)+.085*ruling(cell*.2,1.8);
         float fade=1.-smoothstep(3.48,6.2,length(paper));
         float shade=1.-smoothstep(.4,2.1,abs(d));
         float caustic=exp(-abs(d-1.35)*5.);
-        vec3 tint=mix(vec3(.094,.091,.089),vec3(.106,.135,.148),theme);
-        tint=mix(tint,vec3(1.,.78,.50),caustic*.65);
-        gl_FragColor=vec4(tint,(grid+.195*shade+.088*caustic)*fade*level);
+        vec3 tint=mix(vec3(.135,.132,.125),vec3(.083,.164,.235),theme);
+        tint=mix(tint,mix(vec3(1.,.83,.61),vec3(.28,.51,.68),theme),caustic*.55);
+        gl_FragColor=vec4(tint,(grid+.195*shade+.088*caustic)*fade*level*(1.-.64*theme));
         if(outline>0.){
           vec2 p=paper;
           vec2 a=vec2(-1.35,1.35),b=vec2(.39,1.35),c=vec2(.39,1.05),d=vec2(1.83,1.05);
@@ -74,7 +75,16 @@ export class OpticalStudy {
   private glass?:LoopGlass;
   private shot=START;
   private spin=0;
+  private ripple=new MusicCurve();
   get crossing(){return this.mode==="infinity" && this.shot>=STOP && this.elapsed>7.2}
+  // Use the same film lens as renderLoop, including user orbit and zoom.
+  projectLeaf(index:number,point:THREE.Vector3){
+    const mesh=this.leaves
+    if(!mesh||index>=mesh.count)return false
+    point.fromArray(mesh.instanceMatrix.array,index*16+12)
+      .applyMatrix4(mesh.matrixWorld).project(this.flight.camera)
+    return point.z>=-1&&point.z<=1&&Math.abs(point.x)<1&&Math.abs(point.y)<1
+  }
   prepareLoop(renderer:THREE.WebGLRenderer,camera:THREE.PerspectiveCamera){
     if(this.glass || !renderer.extensions.has('KHR_parallel_shader_compile'))return;
     if(!this.leaves){
@@ -99,9 +109,11 @@ export class OpticalStudy {
   private center=new THREE.Vector3();
   private offset=new THREE.Vector3();
   constructor(private scene:THREE.Scene){scene.add(this.grid)}
-  interrupt(){this.follow=false}
+  // During infinity, follow advances the fitted animation, not the orbit
+  // camera. Interrupting it before STOP would freeze both approach and spin.
+  interrupt(){if(this.mode!=="infinity")this.follow=false}
   release(){
-    this.interrupt();
+    this.follow=false;
     this.mode="case";
     this.scene.rotation.z=0;
     this.grid.visible=false;
@@ -136,7 +148,7 @@ export class OpticalStudy {
     }
     if(this.leaves)this.leaves.visible=mode==="infinity";
   }
-  update(dt:number,camera:THREE.Camera,target:THREE.Vector3,dark:number,reduced:boolean,portrait:boolean){
+  update(dt:number,camera:THREE.PerspectiveCamera,target:THREE.Vector3,dark:number,reduced:boolean,music?:MusicBands){
     if(this.mode==="case")return;
     if(reduced && this.follow)this.elapsed=9;
     else if(!reduced)this.elapsed+=dt;
@@ -146,8 +158,8 @@ export class OpticalStudy {
     const pan=unit((t-1.62)/4.25);
     // The film orbits in the plane of the optical path. Retain the camera's
     // horizontal axis to keep both reels level as the view drops to grazing.
-    const azimuth=.24*tilt+pan*1.11;
-    const elevation=.88*tilt;
+    const azimuth=.19*tilt+pan*.56;
+    const elevation=.51*tilt;
     this.grid.material.uniforms.level.value=tilt;
     this.grid.material.uniforms.theme.value=dark;
     if(this.leaves?.visible){
@@ -157,7 +169,9 @@ export class OpticalStudy {
         this.spin=reduced?0:-Math.max(0,frame-STOP)*2*Math.PI/250;
         if(this.shot>=STOP)this.follow=false;
       }else if(!reduced && this.shot>=STOP)this.spin-=dt*2*Math.PI/10;
-      this.flight.update(this.leaves,this.shot,this.spin);
+      const settled=this.shot>=STOP && !reduced;
+      const levels=this.ripple.update(settled ? music : undefined,dt);
+      this.flight.update(this.leaves,this.shot,this.spin,settled ? levels : undefined);
       const u=this.leaves.material.uniforms;
       u.dark.value=dark;
       u.frame.value=this.shot;
@@ -166,7 +180,7 @@ export class OpticalStudy {
     }
     if(!this.follow)return;
     this.scene.rotation.z=isCore?-azimuth:0;
-    const radius=(5.02+tilt*.36)*(portrait?1.55:1);
+    const radius=(5.02+tilt*.57)*Math.max(1,1.12/camera.aspect);
     this.offset.set(0,-Math.sin(elevation),Math.cos(elevation));
     const amount=unit(t/.92);
     target.copy(this.center).multiplyScalar(1-amount);

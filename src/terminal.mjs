@@ -5,7 +5,8 @@ import {fillBands,fillPlaybackPulse} from './spectrum.mjs'
 import {ArchiveScene} from './scene/scene'
 import {ArchiveCatalog} from './scene/data'
 import {wrap} from './scene/archive-loop'
-import {SpectrumEnvelope} from './scene/archive-play-motion'
+import {SpectrumEnvelope,ShelfSpectrum} from './scene/archive-play-motion'
+import {profileChange} from './scene/profile'
 import {fullMotion,reducedMotion} from './scene/motion-preferences'
 import {qualityPresets} from './scene/render-quality'
 import {ModelViewer} from './scene/model-viewer'
@@ -79,9 +80,24 @@ const eqPresetMarkup = [
   `<button type="button" data-eq-mode="custom:custom2">自定 2</button>`,
 ].join('')
 
+const studyOptions=[
+  ['detailNotes','档案袋标注与微型文字','FILE NOTES',false],
+  ['detailTilt','档案袋跟随鼠标','FILE TILT',true],
+  ['coreFollow','机芯与双环跟随鼠标','CORE FOLLOW',true],
+  ['ringIdle','双环待机缓转','RING IDLE',true],
+  ['loopLabels','无限环英文标注','SECTION LABELS',false],
+  ['loopFollow','无限环跟随鼠标','ORBIT FOLLOW',false],
+  ['loopRhythm','无限环音乐律动','ORBIT PULSE',false],
+]
+const motionRanges=[
+  ['rhythmStrength','档案墙律动幅度',0,200,100],
+  ['rhythmRange','律动范围',10,100,76],
+  ['idleAmount','待机起伏幅度',0,180,100],
+]
 const template=`
 <style>${bootStyle}\n${inspectionStyle}\n${decryptionStyle}\n${viewerStyle}\n${styles}</style>
 <section class="lab" style="visibility:hidden" tabindex="-1" aria-label="莱茵生命音乐档案">
+<div class="archive-stage">
 <div class="rhine-scene" tabindex="0" aria-label="上下翻阅曲目，左右切换专辑，回车播放">
 <svg class="rhine-inspection-marks" preserveAspectRatio="none"><path class="rhine-inspection-lines"/><g/><circle class="rhine-inspection-point" r="1.8"/></svg>
 <div class="rhine-inspection-text">CONFIDENTIALITY<strong> : BUSINESS USE</strong></div></div>
@@ -113,6 +129,11 @@ const template=`
 </div>
 <div id="settings-panel" class="popover-panel settings-panel" data-open="false" inert role="dialog" aria-label="显示与个性化偏好">
 <div class="pref-group">
+<div class="pref-head"><span>场景直达</span><small>OBJECT STUDY</small></div>
+<div class="pref-seg cols-3" role="group" aria-label="场景直达">
+<button id="jump-case">机芯拆解</button><button id="jump-optics">双环特写</button><button id="jump-infinity">无限环</button>
+</div></div>
+<div class="pref-group">
 <div class="pref-head"><span>界面风格</span><small>INTERFACE STYLE</small></div>
 <div class="pref-seg cols-2" role="group" aria-label="界面风格">
 <button type="button" data-pref="uiStyle" data-value="pv">PV 原版</button>
@@ -120,6 +141,7 @@ const template=`
 </div>
 </div>
 <div class="pref-group">
+
 <div class="pref-head"><span>PV 待机封面</span><small>IDLE COVERS</small></div>
 <div class="pref-seg cols-2" role="group" aria-label="PV 待机封面">
 <button type="button" data-pref="keepIdleCovers" data-value="off">自动隐藏</button>
@@ -229,6 +251,15 @@ ${HAS_OFFICIAL_FAN_MARK?'<button type="button" data-pref="logoPreset" data-value
 <button type="button" data-pref="ambient" data-value="off">完全静止</button>
 </div>
 </div>
+${motionRanges.map(([key,label,min,max])=>`<div class="pref-group">
+<label class="pref-head" for="${key}"><span>${label}</span><small id="${key}-level"></small></label>
+<input class="motion-level" type="range" id="${key}" min="${min}" max="${max}"></div>`).join('')}
+${studyOptions.map(([key,label,hint])=>`<div class="pref-group">
+<div class="pref-head"><span>${label}</span><small>${hint}</small></div>
+<div class="pref-seg cols-2" role="group" aria-label="${label}">
+<button type="button" data-pref="${key}" data-value="off">关闭</button>
+<button type="button" data-pref="${key}" data-value="on">开启</button>
+</div></div>`).join('')}
 </div>
 </div>
 </header>
@@ -240,8 +271,39 @@ ${HAS_OFFICIAL_FAN_MARK?'<button type="button" data-pref="logoPreset" data-value
 <div class="actions"><button id="detail"><span>抽取档案</span>${ico.arrowUpRight}</button><button class="primary" id="play">${ico.play}<span>播放</span></button><button id="stage-quick" class="icon-btn" title="进入 Folia 全屏歌词舞台" aria-label="进入歌词舞台">${ico.stage}</button></div>
 </div></section>
 <div class="section-axis" aria-hidden="true"><i></i><small>INTERNAL DATABASE</small>
+<div class="axis-ticks" aria-hidden="true" hidden>
+  <span class="tick-dash"></span>
+  <span class="tick-pill">RHINE LAB AUDIO DB</span>
+  <div class="tick-window">
+    <div class="tick-roll">
+      <span>THE ARCHIVE PRESERVES EACH RECORDING WITH<br>ITS RELEASE NOTES AND ORIGINAL POSITION IN<br>THE ALBUM'S RUNNING ORDER.</span>
+      <span>THE INDEX LINKS EACH TRACK TO ITS ALBUM,<br>PERFORMERS AND ORIGINAL RECORDING SESSION.<br>REFER TO THE ATTACHED FILE.</span>
+      <span>THE DISPLAY DIVIDES THE SIGNAL INTO THREE<br>FREQUENCY BANDS, FROM THE LOWEST NOTES TO<br>THE HIGHEST AUDIBLE OVERTONES.</span>
+    </div>
+  </div>
+  <span class="tick-pill lower">AUDIO STREAM</span>
+  <div class="tick-window stream">
+    <div class="tick-roll">
+      <span>01   /   RECORD INDEX<br>CATALOGUE ENTRY — RHINE LAB AUDIO ARCHIVE<br>ORIGINAL SEQUENCE NUMBER<br>REFERENCE COPY<br><br>02   /   TRACK INFORMATION<br>RECORDING TITLE AND FEATURED PERFORMERS<br>ALBUM REFERENCE</span>
+      <span>03   /   SIGNAL ANALYSIS<br>LOW FREQUENCY<br>MIDRANGE AND UPPER REGISTER<br>LEFT AND RIGHT CHANNEL BALANCE<br><br>04   /   PLAYBACK<br>ELAPSED TIME AND TOTAL RECORDING DURATION<br>END OF RECORD</span>
+    </div>
+  </div>
+  <span class="tick-base"></span>
+</div>
 <div class="section-badge"><strong id="section-code"></strong><span>MUSIC ARCHIVE</span></div></div>
 <section class="dossier" hidden>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <filter id="sleeve-detail" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="1.25" edgeMode="duplicate" result="soft"/>
+      <feComposite in="soft" in2="SourceGraphic" operator="over" result="filled"/>
+      <feComposite in="SourceGraphic" in2="filled" operator="arithmetic" k2="1.55" k3="-.55"/>
+    </filter>
+</defs></svg>
+      <div class="sheet-top" aria-hidden="true"><span class="sheet-kicker">SECTION PROFILE</span><span class="sheet-access"><b>GENERAL ACCESS CENTER</b><em></em></span></div>
+      <div class="sheet-hatch" aria-hidden="true"></div>
+<div class="sheet-mark" aria-hidden="true">■　AUDIO ARCHIVE　│　<span id="sheet-code"></span></div>
+<div class="sheet-bars" aria-hidden="true"><i></i><i></i><i></i><b>STANDBY</b></div>
 <div class="index"><b id="serial"></b><span id="phase">DECRYPTING</span></div>
 <h2 id="name"></h2><p id="by"></p>
 <div class="record"><img id="art" alt="专辑封面" hidden><div><small>ALBUM / 专辑</small><strong id="album"></strong><small id="origin"></small></div></div>
@@ -267,6 +329,7 @@ ${HAS_OFFICIAL_FAN_MARK?'<button type="button" data-pref="logoPreset" data-value
 <div class="pv-meta"><h2 id="pv-title"></h2><p id="pv-artist"></p></div>
 <div class="pv-actions">
 <button type="button" id="pv-access"><span>ACCESS FILE</span>${ico.arrowRight}</button>
+<button type="button" id="pv-model" title="查看机芯、双环与无限环">360°</button>
 <button type="button" id="pv-play" class="pv-play-btn">${ico.play}<span>PLAY</span></button>
 </div>
 </section>
@@ -332,6 +395,7 @@ ${HAS_OFFICIAL_FAN_MARK?'<button type="button" data-pref="logoPreset" data-value
 <div class="launch-glow" id="launch-glow"></div>
 <div class="launch-caption" id="launch-caption" data-visible="false"><img id="launch-cover" alt="" hidden><div class="launch-meta"><span class="launch-tag">ARCHIVE UNSEALED · 启封声学舞台</span><strong id="launch-title"></strong><small id="launch-artist"></small></div></div>
 </div>
+</div>
 <div class="opening" hidden><div class="opening-bg" aria-hidden="true"><svg viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice"><g fill="none" stroke-width="2.2"><path d="M-210 705C-45 705 182 704 247 567C337 377 99 306 4 435S27 680 169 631C309 584 227 314 279 111S568-113 568-113"/><path d="M1560-80C1374 114 1671 168 1601 323S1371 367 1431 480S1692 666 1559 787S1329 886 1498 1130"/><circle cx="1450" cy="648" r="346"/><circle cx="1450" cy="648" r="348"/></g></svg></div><div class="rhine-startup-stage"></div><button id="skip"><span>跳过　ESC</span>${ico.arrowUpRight}</button></div>
 </section>`
 
@@ -358,6 +422,12 @@ export async function start(root,f,signal,prefs){
 
   const vault=new ArchiveVault(f.storage)
   await vault.load(prefs)
+  for(const [key,,,initial] of studyOptions)prefs[key]??=initial
+  for(const [key,,,,initial] of motionRanges)prefs[key]??=initial
+  if(signal.aborted)return
+  root.host.style.background=prefs.dark?'#0d151f':'#eeebe6'
+  lab.classList.toggle('night',prefs.dark)
+  for(const roll of $$('.tick-roll'))roll.after(roll.cloneNode(true))
   const sound=new TerminalSound(prefs,pb,reduced)
   let scanPlayed=false,decryptPending=false
   if(signal.aborted) return
@@ -366,7 +436,7 @@ export async function start(root,f,signal,prefs){
   let selected=0,snapshot={items:[],currentIndex:-1},detail=false,mode='',searchTab='queue',omniProvider=''
   let openPopover='',lines=[],line=-1,boot,bootStart=0,arrivalTime=-1,entryTarget=null,previousSong,nowIndex=-1,stageScale=1
   let currentDuration=0,seeking=false,seekRatio=0,aiTheme=null,eqState=null,eqDraft=null,volTimer=0,lastAutoEqKey=''
-  let launchState=null,lastMoodCss='',wasGliding=false,glideUiDirty=false,leftForPlayer=false,wasHiddenBox=false,playerFlagTimer=0,returnFrame=0,recoverTimer=0,recovering=false,recoverCount=0,suspended=false,queueDirtyWhileSuspended=false
+  let launchState=null,lastMoodCss='',glideUiDirty=false,leftForPlayer=false,wasHiddenBox=false,playerFlagTimer=0,returnFrame=0,recoverTimer=0,recovering=false,recoverCount=0,suspended=false,queueDirtyWhileSuspended=false
   let store,libraryRequest,playRequest
   // The original framing is unobstructed until the user reaches for controls.
   let activeUntil=0,cleanFrame=false
@@ -382,7 +452,7 @@ export async function start(root,f,signal,prefs){
   for(const event of ['pointermove','pointerdown','wheel','keydown','focusin'])listen(lab,event,showTools)
   try {store=f.internals?.stores?.playback} catch {}
   const raw=()=>store?.getState?.()??{}
-  const catalog=new ArchiveCatalog(), envelope=new SpectrumEnvelope(), samples=new Float32Array(128)
+  const catalog=new ArchiveCatalog(), envelope=new SpectrumEnvelope(), shelf=new ShelfSpectrum(), samples=new Float32Array(128)
   const track=()=>catalog.records[selected]?.track
   const songCover=song=>safeCover(describeSongMeta(f.omni,song)?.coverUrl||song?.coverUrl)
   const trackCover=t=>t?.coverUrl || (t?.item?.song?songCover(t.item.song):'') || (t?.item.index===nowIndex?safeCover(raw().cachedCoverUrl):'') || ''
@@ -573,7 +643,9 @@ export async function start(root,f,signal,prefs){
     }
   }
   function syncPrefButtons(){
+    $('.axis-ticks').hidden=!prefs.detailNotes
     const values={
+      ...Object.fromEntries(studyOptions.map(([key])=>[key,prefs[key]?'on':'off'])),
       keepIdleCovers:prefs.keepIdleCovers===true?'on':'off',
       extraction:prefs.extraction==='optics'?'optics':'profile',
       uiStyle:prefs.uiStyle==='card'?'card':'pv',
@@ -588,6 +660,12 @@ export async function start(root,f,signal,prefs){
       ambient:prefs.ambient===false?'off':'on',
       spineLyric:prefs.spineLyric===true?'on':'off',
     }
+    for(const [key] of motionRanges){
+      const input=$('#'+key)
+      input.value=prefs[key]
+      input.disabled=reduced||(key==='idleAmount'?prefs.ambient===false:prefs.rhythm==='off')
+      text('#'+key+'-level',input.value+'%')
+    }
     const slider=$('#sound-volume')
     slider.value=Math.round((prefs.soundVolume??.35)*100)
     slider.disabled=reduced||!prefs.sound
@@ -601,6 +679,9 @@ export async function start(root,f,signal,prefs){
     const ambient=prefs.ambient!==false
     const motion=reduced?reducedMotion():{...fullMotion(),idleWave:ambient,pointerParallax:ambient}
     scene?.setMotion(motion)
+    scene?.setRhythmRange(prefs.rhythmRange/100)
+    scene?.setIdleAmount(ambient?prefs.idleAmount/100:0)
+    scene?.setDetailTilt(prefs.detailTilt)
     viewer?.setMotion(motion)
   }
   listen(motionQuery,'change',event=>{
@@ -820,6 +901,46 @@ export async function start(root,f,signal,prefs){
   }
 
   // ---- Selection, Navigation & Detail Dossier ----
+  let exchange
+  function printFile(){
+    const t=track()
+    if(!t)return
+    const n=no(t.item.index)
+    const code='X'+n.replace(/^0(?=\d{3}$)/,'')
+    text('#pv-detail-no','NO.'+n)
+    $('#name').title=t.title||''
+    $('#by').title=t.artist||''
+    text('#section-code',code)
+    text('#sheet-code','RL-OS // X-'+code.slice(1))
+    $('#section-code').style.fontSize=Math.min(5.38,21/code.length)+'cqw'
+    text('#serial','RL / '+n)
+    text('#name',t.title);text('#by',t.artist);text('#album',t.album||'未标注专辑')
+    text('#origin',t.source.toUpperCase()+(t.duration?'　/　'+stamp(t.duration):''))
+    artwork()
+    applyMoodAndVaultUI()
+  }
+  function endExchange(){
+    if(!exchange)return
+    if(scene)scene.profileSlide=0
+    lab.style.removeProperty('--slide')
+    const pending=!exchange.pose.incoming
+    exchange=null
+    if(pending)printFile()
+  }
+  function advanceExchange(dt){
+    if(!exchange)return
+    if(!scene.profileActive||reduced||launchState){endExchange();return}
+    const {pane,badge,index,pose}=exchange
+    const next=profileChange(exchange.time+=dt,.14,pane,badge,index)
+    if(next.done){endExchange();return}
+    exchange.pose=next
+    scene.profileSlide=next.pane
+    lab.style.setProperty('--slide',next.badge*100+'cqw')
+    if(next.incoming&&!pose.incoming){
+      printFile()
+      docDecrypt.reset($('.dossier'),false)
+    }
+  }
   function choose(index,nav){
     if(index<0||index>=catalog.records.length)return
     const prevSelected=selected
@@ -841,8 +962,12 @@ export async function start(root,f,signal,prefs){
     $('.pv-counter').hidden=empty||detail
     $('.pv-nav').hidden=empty||detail
     $('.pv-detail-left').hidden=empty||!detail
-    if(empty){expand(false);applyMoodAndVaultUI();return}
+    if(empty){
+      viewer?.dispose();viewer=null
+      expand(false);artwork();applyMoodAndVaultUI();return
+    }
     const n=no(t.item.index)
+    if(viewer?.isOpen)viewer.setFile(n,t.title)
     const totalStr=String(snapshot.items.length).padStart(4,'0')
     const colFiles=catalog.columnFiles(loc.lane)
     const colPos=Math.max(0,colFiles.indexOf(index))
@@ -866,12 +991,11 @@ export async function start(root,f,signal,prefs){
     text('#pv-col-name',colName)
     $('#pv-col-prev').disabled=catalog.laneCount<=1
     $('#pv-col-next').disabled=catalog.laneCount<=1
-    text('#pv-detail-no','NO.'+n)
-    const code='X'+n.replace(/^0(?=\d{3}$)/,'')
-    text('#section-code',code)
-    $('#section-code').style.fontSize=Math.min(5.38,21/code.length)+'cqw'
-    $('#name').title=t.title||''
-    $('#by').title=t.artist||''
+    if(changed && ready && detail && !viewer?.isOpen && !reduced && !launchState &&
+       scene?.profileActive && scene.profileCue.readout>.99 && (!exchange||exchange.pose.incoming)){
+      const pose=exchange?.pose??{pane:0,badge:0,index:1}
+      exchange={time:0,...pose,pose:{...pose,incoming:false}}
+    }
     const tickEls=$$('#pv-ticks i')
     const activeTick=colFiles.length<=1?0:Math.round((colPos/(colFiles.length-1))*(tickEls.length-1))
     tickEls.forEach((el,ti)=>el.classList.toggle('is-active',ti===activeTick))
@@ -883,25 +1007,48 @@ export async function start(root,f,signal,prefs){
     }
     glideUiDirty=false
     clearTimeout(artTimer)
-    text('#serial','RL / '+n)
-    text('#name',t.title);text('#by',t.artist);text('#album',t.album||'未标注专辑')
-    text('#origin',t.source.toUpperCase()+(t.duration?'　/　'+stamp(t.duration):''))
-    artwork()
-    applyMoodAndVaultUI()
+    // Only the outgoing pane must retain its old print. A queue refresh can
+    // replace a song at the same index after the incoming pane was printed.
+    if(exchange && !exchange.pose.incoming)return
+    printFile()
     if(detail && changed && ready) docDecrypt.reset($('.dossier'),reduced)
   }
   function artwork(){
     const t=track()
     const url=trackCover(t)
     for(const img of [$('#art'),$('#jacket img')]){
-      if((img.getAttribute('src')||'')===url)continue
-      img.hidden=!url
-      if(url)img.src=url
+      const hd=img.id==='art'&&detail&&url.startsWith('folia-cover://asset/')
+        ? url.replace(/([?&]size=)[0-9]+/,(_,key)=>key+'1024') : url
+      if(img.dataset.request===hd)continue
+      img.dataset.request=hd
+      img.hidden=true
+      img.classList.remove('thumbnail')
+      if(url)img.src=hd
       else img.removeAttribute('src')
     }
   }
   click('jacket',()=>expand(true))
-  for(const img of [$('#art'),$('#jacket img')])listen(img,'error',()=>{img.hidden=true})
+  function sizeSleeve(){
+    const art=$('#art'),px=Math.min(art.naturalWidth,art.naturalHeight)
+    if(!px||art.hidden)return
+    art.classList.toggle('thumbnail',px<360)
+    if(px<360){
+      const scale=Math.max(1,Math.min(host.clientHeight,host.clientWidth/1.76))
+      art.style.setProperty('--sleeve',Math.min(42,Math.max(34+px*.03,220*px/scale))+'%')
+    }
+  }
+  for(const img of [$('#art'),$('#jacket img')]){
+    listen(img,'load',()=>{
+      if(!img.naturalWidth)return
+      img.hidden=false
+      if(img.id==='art')sizeSleeve()
+    })
+    listen(img,'error',()=>{
+      img.hidden=true
+      const url=trackCover(track())
+      if(img.id==='art'&&url&&img.getAttribute('src')!==url&&img.dataset.request===img.getAttribute('src'))img.src=url
+    })
+  }
   function navigate(axis,direction){
     if(!track()||boot||viewer?.isOpen)return
     if(axis==='lane'&&catalog.laneCount<=1)return
@@ -911,6 +1058,7 @@ export async function start(root,f,signal,prefs){
     choose(files[i],{axis,direction})
   }
   function expand(show){
+    endExchange()
     if(show)setPopover('')
     detail=!!(show&&track())
     decryptPending=detail
@@ -925,6 +1073,7 @@ export async function start(root,f,signal,prefs){
     const dossierEl=$('.dossier')
     const filing=!detail && has && !reduced && ready && scene?.profileActive && !dossierEl.hidden && !dossierEl.inert
     dossierEl.hidden=!detail&&!filing
+    dossierEl.classList.remove('printing')
     lab.classList.toggle('filing',!!filing)
     lab.classList.toggle('detail',detail)
     if(!detail&&!filing)lab.classList.remove('profile')
@@ -1460,8 +1609,18 @@ export async function start(root,f,signal,prefs){
     currentDuration=Number.isFinite(s.duration)&&s.duration>0?s.duration:0
     const currentTrack=catalog.records[nowIndex]?.track
     const inLane=track()?.item.index===nowIndex
-    scene?.setNowPlaying({id:String(nowIndex),listId:inLane?track().listId:(currentTrack?.listId||'queue'),title:s.song?.title||'',artist:s.song?.artist||'',album:s.song?.album||'',coverUrl:currentTrack?.coverUrl||songCover(s.song)||safeCover(raw().cachedCoverUrl)||'',playing,progress:s.position,duration:currentDuration})
-    if(inLane)artwork()
+    // Folia may resolve artwork after publishing the queue. Only enrich our
+    // local record for the matching song, never cache an unkeyed store image.
+    const resolved=currentTrack?.coverUrl||songCover(s.song)
+    if(resolved && currentTrack && !currentTrack.coverUrl && s.song && key(currentTrack.item.song)===current){
+      currentTrack.coverUrl=resolved
+    }
+    scene?.setNowPlaying({id:String(nowIndex),listId:inLane?track().listId:(currentTrack?.listId||'queue'),title:s.song?.title||'',artist:s.song?.artist||'',album:s.song?.album||'',coverUrl:resolved||safeCover(raw().cachedCoverUrl)||'',playing,progress:s.position,duration:currentDuration})
+    if(inLane && (!exchange || exchange.pose.incoming))artwork()
+    if(boot && inLane && track() && (changed || !$('#art').hidden)){
+      const t=track()
+      boot.setMedia({title:t.title,artist:t.artist,coverUrl:trackCover(t)})
+    }
     text('#now',s.song?.title||'未播放')
     $('#toggle').classList.toggle('is-playing',playing)
     $('#eq-viz').classList.toggle('is-playing',playing)
@@ -1681,6 +1840,7 @@ export async function start(root,f,signal,prefs){
   })
 
   function theme(){
+    root.host.style.background=prefs.dark?'#0d151f':'#eeebe6'
     lab.classList.toggle('night',prefs.dark);host.classList.toggle('is-dark',prefs.dark)
     text('#theme .theme-label',prefs.dark?'亮色':'暗色');scene?.setTheme(prefs.dark,reduced);viewer?.setTheme(+prefs.dark)
     applyMoodAndVaultUI()
@@ -1708,6 +1868,13 @@ export async function start(root,f,signal,prefs){
     setPopover('')
     if(ready) intro()
   })
+  for(const [key] of motionRanges)listen($('#'+key),'input',e=>{
+    prefs[key]=e.target.valueAsNumber
+    text('#'+key+'-level',prefs[key]+'%')
+    if(key==='rhythmRange')scene?.setRhythmRange(prefs[key]/100)
+    if(key==='idleAmount')scene?.setIdleAmount(prefs[key]/100)
+    vault.savePrefs(prefs)
+  })
   listen($('#sound-volume'),'input',e=>{
     prefs.soundVolume=Number(e.target.value)/100
     sound.sync()
@@ -1724,8 +1891,9 @@ export async function start(root,f,signal,prefs){
       scene?.setFilmLayout(prefs.uiStyle==='pv')
       lab.dataset.ui=prefs.uiStyle
       if(detail) requestAnimationFrame(()=>docDecrypt.refresh())
-    }else if(pref==='keepIdleCovers'){
-      prefs.keepIdleCovers=value==='on'
+    }else if(pref==='keepIdleCovers'||studyOptions.some(([key])=>key===pref)){
+      prefs[pref]=value==='on'
+      if(pref==='detailTilt')scene?.setDetailTilt(prefs.detailTilt)
     }else if(pref==='extraction'){
       prefs.extraction=value
       scene?.setProfile(value==='profile')
@@ -1770,17 +1938,36 @@ export async function start(root,f,signal,prefs){
     syncPrefButtons()
   })
   let lastViewerRecovery=-Infinity, lostScene=false
-  const openStudy=action(()=>{
+  const openMode=mode=>action(()=>{
     if(!ready||!track()||launchState||boot)return
+    endExchange()
     if(viewer?.needsReplacement){viewer.dispose();viewer=null}
     setPopover('')
-    scene.finishDecryption()
-    viewer??=new ModelViewer(lab,()=>host.focus(),name=>sound.play(name))
+    if(detail)scene.finishDecryption()
+    viewer??=new ModelViewer(lab,()=>{scene?.invalidate();host.focus({preventScroll:true})},name=>sound.play(name))
     viewer.setQuality(qualityPresets[prefs.quality]);viewer.setAntialiasStyle(prefs.aaStyle==='soft'?'soft':'crisp');viewer.setTheme(+prefs.dark)
     viewer.setAccentColor(getComputedStyle(lab).getPropertyValue('--accent').trim())
-    viewer.open(no(track().item.index),track().title,()=>scene.createAssemblyModel(),reduced)
+    viewer.loopLabels=prefs.loopLabels
+    viewer.setCoreFollow(prefs.coreFollow)
+    viewer.setInfinityFollow(prefs.loopFollow===true)
+    viewer.onReturn=destination=>{
+      if(!scene||!ready)return
+      if((destination==='detail')!==detail){
+        expand(destination==='detail')
+        if(detail){
+          if(prefs.uiStyle==='pv'&&prefs.extraction!=='optics'&&!reduced)scene.resumeProfile()
+          else scene.finishDecryption()
+        }
+        else scene.snapToArchive()
+      }
+      scene.invalidate()
+    }
+    viewer.open(no(track().item.index),track().title,()=>scene.createAssemblyModel(),reduced,detail?'detail':'archive')
+    viewer.showStudy(mode)
   })
-  click('study',openStudy);click('pv-study',openStudy)
+  const openStudy=openMode('case')
+  for(const mode of ['case','optics','infinity'])click('jump-'+mode,openMode(mode))
+  click('study',openStudy);click('pv-study',openStudy);click('pv-model',openStudy)
 
   const opening=$('.opening'),openingBg=$('.opening-bg svg'),stage=$('.rhine-startup-stage')
   function focusPlayingTrack(){
@@ -1843,6 +2030,7 @@ export async function start(root,f,signal,prefs){
       scene?.checkAfterReturn()
     }
     scene?.resize();scene?.invalidate();viewer?.resize()
+    if(detail)sizeSleeve()
     if(detail) docDecrypt.refresh()
     stageScale=Math.min(host.clientWidth/1920,host.clientHeight/1080)
     stage.style.transform='translate(-50%,-50%) scale('+stageScale+')'
@@ -1918,21 +2106,24 @@ export async function start(root,f,signal,prefs){
       const bands=signals.bands?.()
       const measured=bands && Number.isFinite(bands.bass) && Number.isFinite(bands.mid) && Number.isFinite(bands.treble)
       if(fft?.length)fillBands(fft,samples)
-      else if(measured){
+      if(measured && (!fft?.length || !samples.some(v=>v>0))){
         samples.fill(bands.bass,0,8)
         samples.fill(bands.mid,8,32)
         samples.fill(bands.treble,32,64)
-      }else fillPlaybackPulse(t,samples)
+        samples.copyWithin(64,0,64)
+      }else if(!fft?.length)fillPlaybackPulse(t,samples)
       if(measured && (!fft?.length || bands.bass || bands.mid || bands.treble)){
         envelope.ingestBands(bands.bass,bands.mid,bands.treble,t)
       }else envelope.ingest(samples,t)
+      shelf.ingest(samples,t)
     }
+    shelf.update(dt,t,active)
     return envelope.update(dt,t,active)
   }
   function moveSection(cue){
     lab.style.setProperty('--section-axis',String(cue.axis))
     lab.style.setProperty('--section-travel',String(1-cue.badge))
-    lab.style.setProperty('--section-index',String(cue.index))
+    lab.style.setProperty('--section-index',String(exchange?.pose.index??cue.index))
     lab.style.setProperty('--focus-out',String(cue.focus))
   }
   function animate(ms){
@@ -1948,6 +2139,7 @@ export async function start(root,f,signal,prefs){
       tick=ms+180
     }
     try{
+      let sampled=false
       if(boot){
         const elapsed=t-bootStart
         if(!scanPlayed && elapsed+VIDEO_START_TIME>=19.48){
@@ -1976,11 +2168,12 @@ export async function start(root,f,signal,prefs){
         if(arrivalTime>=0) scene.update(t)
       }else if(viewer?.isOpen){
         if(viewer.needsReplacement){
-          const retry=viewer.canReopen && ms-lastViewerRecovery>5000 && detail && track()
+          const retry=viewer.canReopen && ms-lastViewerRecovery>5000 && track()
+          const mode=viewer.activeStudy
           viewer.dispose();viewer=null
           if(retry){
             lastViewerRecovery=ms
-            void openStudy()
+            void openMode(mode)()
           }else{
             host.focus({preventScroll:true})
             message('三维查看器已关闭，可重新打开')
@@ -1990,17 +2183,19 @@ export async function start(root,f,signal,prefs){
         }
         const active=playing&&!reduced&&prefs.rhythm!=='off'
         const bands=readMusic(t,dt,active)
+        sampled=true
         lab.classList.toggle('study-clean',!reduced && ms>activeUntil && !root.activeElement?.matches?.('button:focus-visible'))
-        viewer.setPlaybackState(active,bands)
+        viewer.setPlaybackState(active,bands,shelf.bands,prefs.loopRhythm&&!reduced,prefs.ringIdle)
         viewer.update(t)
-      }else if(ready){
+      }
+      if(!boot && ready && (!viewer?.isOpen || viewer.root.dataset.transition!=='open')){
         if(lostScene||scene?.isContextLost){
           scheduleRecover(0)
           frame=requestAnimationFrame(animate)
           return
         }
         const active=playing&&!reduced&&prefs.rhythm!=='off'
-        const bands=readMusic(t,dt,active)
+        const bands=sampled?envelope.bands:readMusic(t,dt,active)
         if(t-lastAudioCheck>.5){
           lastAudioCheck=t
           host.dataset.spectrum=String(Math.round(bands.activity*100))
@@ -2012,7 +2207,7 @@ export async function start(root,f,signal,prefs){
           eqVizBars[i].style.transform=`scaleY(${Math.max(.12,vizSmooth[i]).toFixed(3)})`
         }
         const moodScale=intensityInfo(aiTheme?.animationIntensity).rhythmScale
-        scene.setPlayfield(active,bands,moodScale,0,null,true)
+        scene.setPlayfield(active,bands,moodScale*prefs.rhythmStrength/100,0,null,true,shelf.bands)
         const scanning=lab.classList.contains('scanning')
         const film=prefs.uiStyle==='pv' && !reduced && !openPopover && !mode && !!track() &&
           !launchState && (!detail || scanning) && ms>activeUntil &&
@@ -2024,6 +2219,7 @@ export async function start(root,f,signal,prefs){
         const showPrint=!scanning&&(!scene.profileReturning||scene.profileCue.focus>.01)
         const keepArt=film&&!detail&&prefs.keepIdleCovers===true
         scene.setShowMusic(showPrint&&!film,showPrint&&(!film||keepArt))
+        advanceExchange(dt)
         scene.update(t)
         const returning=!detail && scene.profileReturning
         if(returning){
@@ -2043,21 +2239,11 @@ export async function start(root,f,signal,prefs){
           lab.classList.remove('profile','study-still')
         }
         lab.classList.toggle('filing',returning)
-        const nowGliding=scene.isGliding
-        if(wasGliding && !nowGliding && glideUiDirty){
+        if(glideUiDirty && !scene.isGliding){
           glideUiDirty=false
           clearTimeout(artTimer)
-          const cur=track()
-          if(cur){
-            const n=no(cur.item.index)
-            text('#serial','RL / '+n)
-            text('#name',cur.title);text('#by',cur.artist);text('#album',cur.album||'未标注专辑')
-            text('#origin',cur.source.toUpperCase()+(cur.duration?'　/　'+stamp(cur.duration):''))
-            artwork()
-            applyMoodAndVaultUI()
-          }
+          if(!exchange||exchange.pose.incoming)printFile()
         }
-        wasGliding=nowGliding
         if(launchState){
           const lp=scene.getLaunchProgress()
           if(!lp.active){
@@ -2094,6 +2280,11 @@ export async function start(root,f,signal,prefs){
           const d=scene.decryptionFrame
           if(decryptPending && d.clarity>.99){decryptPending=false;sound.play('decrypt')}
           const profile=scene.profileActive
+          if(profile){
+            const bars=$('.sheet-bars')
+            for(const key of ['low','mid','high'])bars.style.setProperty('--v-'+key,(active?bands[key]*moodScale:0).toFixed(3))
+            text('.sheet-bars b',active?'VISUALIZED':'STANDBY')
+          }
           lab.classList.toggle('study-still',profile && ms>activeUntil && !openPopover && !mode &&
             !reduced && !root.activeElement?.matches?.('button:focus-visible'))
           lab.classList.toggle('profile',profile)
@@ -2109,7 +2300,9 @@ export async function start(root,f,signal,prefs){
           docDecrypt.update(t,d,reduced)
           text('#phase',d.clarity>.99?'DECRYPTED　/　已解密':'DECRYPTING　/　'+Math.round(d.clarity*100)+'%')
           const dossier=$('.dossier'), waiting=scene.detailVisibility<.1
-          if(dossier.inert!==waiting)dossier.inert=waiting
+          dossier.classList.toggle('printing',profile&&!waiting&&(!exchange||exchange.time>=.79))
+          const locked=waiting || !!exchange
+          if(dossier.inert!==locked)dossier.inert=locked
           lab.classList.toggle('scanning',waiting)
           dossier.style.opacity=String(scene.detailVisibility)
         }
@@ -2127,6 +2320,7 @@ export async function start(root,f,signal,prefs){
     frame=requestAnimationFrame(animate)
   }
   async function mountScene(isRecovery){
+    endExchange()
     const next=new ArchiveScene(host,undefined,false,'baseline',catalog)
     scene=next
     lostScene=false
@@ -2138,6 +2332,8 @@ export async function start(root,f,signal,prefs){
     next.onPlay=(i,cell)=>{choose(i,{cell});launchPlay()}
     next.onContextLost=()=>{
       if(scene!==next||signal.aborted)return
+      // The secondary scene samples canvases owned by this archive.
+      viewer?.dispose();viewer=null
       // Release old Three.js objects while their own context is lost.
       // Reusing them after restore can delete handles in a different context.
       if(boot)skip(false)
@@ -2197,6 +2393,9 @@ export async function start(root,f,signal,prefs){
     recoverCount++
     ready=false
     try{
+      // A blank framebuffer can trigger a rebuild without a contextlost
+      // event. Detach the secondary renderer before its source canvases.
+      viewer?.dispose();viewer=null
       scene?.dispose()
       scene=null
       await mountScene(true)
@@ -2253,6 +2452,7 @@ export async function start(root,f,signal,prefs){
   function suspend(){
     if(signal.aborted||suspended) return
     suspended=true
+    endExchange()
     playRequest?.abort()
     cancelLibraryRead()
     sound.paused=true

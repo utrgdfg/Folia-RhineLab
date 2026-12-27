@@ -189,6 +189,63 @@ function sceneModule(name){
   return mod.exports
 }
 
+test('档案墙分频保留短脉冲，持续音自然回落，停止时不冻结',()=>{
+  const {ShelfSpectrum,rhythmFalloff}=sceneModule('archive-play-motion')
+  for(const [key,bin] of [['low',2],['mid',16],['high',42]]){
+    const spectrum=new ShelfSpectrum(), samples=new Float32Array(128)
+    samples[bin]=samples[bin+64]=.85
+    spectrum.ingest(samples,1)
+    const first={...spectrum.update(1/60,1,true)}
+    assert.ok(first[key]>.16)
+    for(const other of ['low','mid','high'])if(other!==key)assert.equal(first[other],0)
+    for(let i=1;i<=90;i++){
+      spectrum.ingest(samples,1+i/60)
+      spectrum.update(1/60,1+i/60,true)
+    }
+    assert.ok(spectrum.bands[key]>0&&spectrum.bands[key]<first[key])
+    samples[bin+1]=samples[bin+65]=.85
+    samples[bin]=samples[bin+64]=0
+    const bed=spectrum.bands[key]
+    spectrum.ingest(samples,2.52)
+    spectrum.ingest(new Float32Array(128),2.53)
+    assert.ok(spectrum.update(1/60,2.53,true)[key]>bed)
+    for(let i=1;i<=60;i++)spectrum.update(1/60,2.53+i/60,false)
+    assert.ok(spectrum.bands[key]<.001)
+  }
+  assert.equal(rhythmFalloff(0,0,.1),1)
+  assert.ok(rhythmFalloff(12,3,.1)<rhythmFalloff(12,3,.76))
+  assert.equal(rhythmFalloff(12,3,1),1)
+})
+
+test('切歌横移可从当前姿态重启，入场与归档没有位置残留',()=>{
+  const {profileChange}=sceneModule('profile')
+  const pose=profileChange(.94,.14)
+  const again=profileChange(0,.14,pose.pane,pose.badge,pose.index)
+  for(const key of ['pane','badge','index'])assert.equal(again[key],pose[key])
+  assert.equal(profileChange(.3,.14).incoming,false)
+  assert.equal(profileChange(.32,.14).incoming,true)
+  const done=profileChange(1.3,.14)
+  assert.equal(done.done,true)
+  assert.deepEqual([done.pane,done.badge,done.index],[0,0,1])
+})
+
+test('场景跟随、微文和律动设置分别保存，旧配置保留默认项',async()=>{
+  const data={}
+  const vault=new ArchiveVault({get:key=>data[key],set:(key,value)=>{data[key]=value}})
+  vault.savePrefs({loopLabels:true,detailTilt:false,coreFollow:false,ringIdle:false,loopRhythm:true,
+    rhythmStrength:240,idleAmount:-1,rhythmRange:NaN,loopFollow:true,detailNotes:true})
+  vault.dispose()
+  const prefs={}
+  await vault.load(prefs)
+  for(const name of ['loopLabels','loopFollow','detailNotes','loopRhythm'])assert.equal(prefs[name],true)
+  for(const name of ['detailTilt','coreFollow','ringIdle'])assert.equal(prefs[name],false)
+  assert.deepEqual([prefs.rhythmStrength,prefs.idleAmount,prefs.rhythmRange],[200,0,76])
+  data.prefs={dark:true}
+  const legacy={coreFollow:true}
+  await vault.load(legacy)
+  assert.deepEqual(legacy,{dark:true,coreFollow:true})
+})
+
 test('切页临时缩放不缩小绘图缓冲，正常放大仍服从设备与像素上限',()=>{
   const {renderDimensions,qualityPresets}=sceneModule('render-quality')
   const dimensions=(scale,dpr=1,budget)=>renderDimensions(qualityPresets.high,1920,987,scale,dpr,16384,budget)
@@ -200,6 +257,25 @@ test('切页临时缩放不缩小绘图缓冲，正常放大仍服从设备与�
   assert.equal(dimensions(0,1.25).ratio,1.25)
   const capped=dimensions(2,3,921600)
   assert.ok(capped.limited&&capped.width*capped.height<=921600&&capped.ratio>0)
+})
+
+test('解除挂起时仅查看器被打断的封面需要立即续载',()=>{
+  const {ArchiveScene}=sceneModule('scene')
+  let loads=0
+  const scene=Object.assign(Object.create(ArchiveScene.prototype),{
+    mediaArchive:{coverUrl:'mock:album'}, loadMediaCover(){loads++;return Promise.resolve()},
+    cancelPointer(){},clearReturnCheck(){},checkAfterReturn(){}
+  })
+  const cycle=()=>{scene.setPaused(true);scene.setPaused(false)}
+  cycle()
+  assert.equal(scene.frontDecalsDirty,true)
+  assert.equal(loads,0)
+  scene.assemblyUpgrade=()=>{}
+  cycle()
+  assert.equal(loads,1)
+  scene.lastCoverImage={}
+  cycle()
+  assert.equal(loads,1)
 })
 
 test('切回只在两次全黑后重建，单帧黑、暂停和 GPU 等待超时均释放探测资源',()=>{
@@ -702,7 +778,10 @@ test('薄膜随选中和归位卡交接，详情展开后恢复机芯背板',()=
 test('PV 曲目信息保留定位方块和横线，避免裁切局部雾层',()=>{
   const css=readFileSync(new URL('../src/terminal.css',import.meta.url),'utf8')
   assert.doesNotMatch(css,/\.pv-focus::?before\b/)
-  assert.match(css,/\.pv-focus::?after\s*\{[^}]*linear-gradient/)
+  // All columns now use the actual number row as their containing block.
+  assert.match(css,/\.pv-file-prefix::?before\s*\{[^}]*top:0;bottom:0[^}]*linear-gradient/)
+  assert.match(css,/\.pv-file-prefix::?after\s*\{[^}]*top:0;bottom:0[^}]*linear-gradient/)
+  assert.doesNotMatch(css,/\.pv-focus::?after\b/)
   assert.match(css,/\.pv-rule span\s*\{/)
 })
 
@@ -748,7 +827,8 @@ test('原生折射、菲涅尔反射和玻璃预设参与薄片渲染，扩散�
       assert.match(sh.fragmentShader,/totalDiffuse \+ totalSpecular/)
       assert.match(sh.fragmentShader,/path\*fill/)
       assert.match(sh.fragmentShader,/n, v, frost, material\.diffuseContribution/)
-      assert.match(sh.fragmentShader,/float spread=roughnessFactor\*sqrt/)
+      assert.match(sh.fragmentShader,/float stockFrost=mix\(roughnessFactor,/)
+      assert.match(sh.fragmentShader,/float spread=stockFrost\*sqrt/)
       assert.match(sh.fragmentShader,/sqrt\(thickness\//)
       assert.match(sh.fragmentShader,/clearMargin\(\)/)
       assert.match(sh.fragmentShader,/scatterSlab\(sampleEntry,ray,/)

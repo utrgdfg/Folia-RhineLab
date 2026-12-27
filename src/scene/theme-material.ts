@@ -3,7 +3,7 @@ import type {ResinLight} from "./resin";
 
 const surfaces: Record<string, string> = {
   Frosted_Polymer: "#626b70", Ivory_Edges: "#687277", Optical_Diffuser: "#192226",
-  Titanium_Fasteners: "#b1b9bb", Index_Inlay: "#c6a36b", Printed_Label: "#303a3e",
+  Titanium_Fasteners: "#b1b9bb", Index_Inlay: "#626b70", Printed_Label: "#303a3e",
   Subsurface_Optics: "#939e9f", Optical_Edges: "#bbc3bc", Carbon_Ink: "#b6bdb8",
 };
 /** Extend existing optical shaders; one float per instance avoids new meshes or passes. */
@@ -30,6 +30,19 @@ export function themeMaterial(material: THREE.Material, name: string, instanced 
           normal = nonPerturbedNormal = vec3(0.0, 0.0, 1.0);
         }`,
       );
+      if (instanced) {
+        // Geometric specular anti-aliasing (Kaplanyan/Toksvig variance filter):
+        // sub-pixel bevels where view-space normal rotates rapidly across 1 pixel
+        // otherwise reflect power=32 studio stripboxes as shimmering dashed white dots.
+        shader.fragmentShader = shader.fragmentShader.replace(
+          "#include <lights_physical_fragment>",
+          `vec3 rlDndx = dFdx(normal);
+          vec3 rlDndy = dFdy(normal);
+          float rlNormVar = clamp(max(dot(rlDndx, rlDndx), dot(rlDndy, rlDndy)) * 1.45, 0.0, 0.55);
+          roughnessFactor = sqrt(clamp(roughnessFactor * roughnessFactor + rlNormVar, 0.0, 0.94));
+          #include <lights_physical_fragment>`,
+        );
+      }
     }
     shader.uniforms.rhineTheme = amount;
     shader.uniforms.rhineDarkSurface = { value: color };
@@ -43,24 +56,28 @@ export function themeMaterial(material: THREE.Material, name: string, instanced 
     const mix = instanced ? "vRhineTheme" : "rhineTheme";
     const printed = name === "Printed_Canvas";
     const anchor = printed ? "#include <opaque_fragment>" : "#include <roughnessmap_fragment>";
+    // In the model viewer the polymer tint also filters the actual rings
+    // behind the frosted front. The shelf has its own smoked-glass response.
+    const polymerTint = resin
+      ? "mix(rhineDarkSurface, vec3(0.92, 0.96, 0.97), glassRevealAtHeight(archiveClarity, vArchiveHeight))"
+      : "mix(vec3(.46,.575,.68), vec3(.84,.923,.98), glassRevealAtHeight(archiveClarity, vArchiveHeight))";
     const dark = printed
       ? "mix(vec3(0.023, 0.032, 0.037), vec3(0.78, 0.78, 0.71), 1.0 - smoothstep(0.12, 0.65, dot(diffuseColor.rgb, vec3(.2126,.7152,.0722))))"
       : name === "Frosted_Polymer" && !instanced
-        ? "mix(rhineDarkSurface, vec3(0.92, 0.96, 0.97), glassRevealAtHeight(archiveClarity, vArchiveHeight))"
+        ? polymerTint
         : name === "Index_Inlay" ? "mix(rhineDarkSurface, vec3(0.030, 0.042, 0.048), rhineSubduedIndex)" : "rhineDarkSurface";
     // Both upstream GLBs share the same index cutout. Soften contact at its
     // inner edges in model space, keeping the original silhouette and depth.
-    if (name === "Index_Inlay") {
-      if(resin)resin.glass(shader,instanced,mix,name);
+    if (name === "Index_Inlay" && !instanced) {
       shader.vertexShader = "varying vec2 vIndexLocal;\n" + shader.vertexShader.replace(
         "#include <begin_vertex>", "#include <begin_vertex>\nvIndexLocal = position.xy - vec2(-2.159, 3.58805);",
       );
       shader.fragmentShader = "varying vec2 vIndexLocal;\n" + shader.fragmentShader.replace(
         anchor, `${anchor}
-        vec2 seam = vec2(0.125, 0.11195) - abs(vIndexLocal);
+        vec2 seam = vec2(0.125, 0.11245) - abs(vIndexLocal + vec2(0.,.0005));
         float edge = min(seam.x, seam.y);
-        diffuseColor.rgb *= mix(0.58, 1.0, smoothstep(0.0, 0.021 + fwidth(edge), edge));
-        ${instanced ? "diffuseColor.rgb*=mix(vec3(.88,.82,.77),vec3(1.),vRhineTheme);" : "diffuseColor.rgb*=mix(vec3(.5,.425,.372),vec3(1.),rhineTheme);"}`,
+        diffuseColor.rgb *= mix(0.7, 1.0, smoothstep(-.5*fwidth(edge), 0.021 + fwidth(edge), edge));
+        diffuseColor.rgb*=mix(vec3(.5,.425,.372),vec3(1.),rhineTheme);`,
       );
     }
     if(name==="Optical_Diffuser" && resin)resin.film(shader,instanced,mix);
@@ -77,7 +94,12 @@ export function themeMaterial(material: THREE.Material, name: string, instanced 
         float lip=smoothstep(.54,.89,r)*smoothstep(-.36,.64,capXY.y);
         vec3 metal=outgoingLight/(1.+outgoingLight*5.4);
         metal=metal*vec3(.78,.62,.47)+vec3(.114,.08,.051)+lip*vec3(.46,.385,.305);
-        outgoingLight=mix(outgoingLight,metal,railMetal*(1.-${mix}));
+        vec3 brushed=outgoingLight/(1.+outgoingLight*12.)*vec3(.58,.73,.86);
+        brushed+=lip*vec3(.032,.050,.068);
+        // Tame single-pixel specular fireflies on dark screws so edges stay clean.
+        vec3 calmDetail=outgoingLight/(1.+outgoingLight*1.85);
+        vec3 baseMetal=mix(outgoingLight,calmDetail,${mix}*(1.-railMetal)*.82);
+        outgoingLight=mix(baseMetal,mix(metal,brushed,${mix}),railMetal);
         #include <opaque_fragment>`);
     }
     if(name === "Optical_Diffuser" && !instanced) {
@@ -98,8 +120,16 @@ export function themeMaterial(material: THREE.Material, name: string, instanced 
           outgoingLight+=vec3(.26,.158,.086)*focus*mask*(1.-rhineTheme*.75);
           #include <opaque_fragment>`);
     }
-    if (name === "Ivory_Edges" || name === "Frosted_Polymer") {
+    const insert=name==="Index_Inlay" && !!resin;
+    if (name === "Ivory_Edges" || name === "Frosted_Polymer" || insert) {
       resin?.glass(shader,instanced,mix,name);
+      if (name === "Frosted_Polymer" && !instanced) {
+        // Cool the studio strip reflected in the night dossier only. Keep
+        // transmitted details, direct highlights and the clearcoat intact.
+        shader.fragmentShader = shader.fragmentShader.replace(
+          "#include <aomap_fragment>", `#include <aomap_fragment>
+          reflectedLight.indirectSpecular *= mix(vec3(1.), vec3(.105,.215,.34), rhineTheme * archiveProfile);`);
+      }
       // Sample the mould in object space. The bevel should catch a softbox
       // reflection as the camera moves, while the lower wall absorbs amber.
       shader.vertexShader = "varying vec3 vMould;\n" + shader.vertexShader.replace(
@@ -109,13 +139,16 @@ export function themeMaterial(material: THREE.Material, name: string, instanced 
         vec3 physicalGlass=outgoingLight;
         float h = clamp(vMould.y / 3.7, 0., 1.);
         float mouldEdge = min(2.5-abs(vMould.x),min(3.7-vMould.y,vMould.y));
-        float bevel = 1.0-smoothstep(.002, .042+fwidth(mouldEdge), mouldEdge);
+        float bevelSpan = ${instanced ? "max(.068, 2.8*fwidth(mouldEdge))" : ".042+fwidth(mouldEdge)"};
+        float bevel = 1.0-smoothstep(.004, bevelSpan, mouldEdge);
         vec3 viewRay = normalize(vViewPosition);
         float rimLight = pow(1.-clamp(abs(dot(normal,viewRay)),0.,1.),3.);
         float strip = pow(max(0.,1.-abs(vMould.x*.19+h*.52+viewRay.x*.47-.34)),7.);
         float day = 1.0-${mix};
         vec3 amber = mix(vec3(.038,.053,.066),vec3(.74,.486,.29),day);
-        ${name === "Ivory_Edges" ? `
+        ${insert && !instanced ? `
+          outgoingLight*=mix(vec3(1.),vec3(.16,.265,.395),archiveProfile*rhineTheme);
+        ` : name === "Ivory_Edges" ? `
           float upper = smoothstep(.92,.997,h);
           float front = smoothstep(.09,.196,vMould.z);
           float back = 1.-smoothstep(-.13,-.045,vMould.z);
@@ -128,18 +161,28 @@ export function themeMaterial(material: THREE.Material, name: string, instanced 
           outgoingLight *= mix(vec3(1.),absorb,(.43+.55*valley)*(.55+.45*rim));
           outgoingLight *= .47+.37*h;
           ${!instanced && resin ? "outgoingLight+=vec3(.32,.26,.22)*day*(1.-rackGlass);" : ""}
-          outgoingLight += (.08*strip+.074*lip+.065*rimLight)*mix(.12,1.,day);
-          outgoingLight += vec3(1.,.92,.79)*pow(lip,6.)*.09*day;
+          ${instanced
+            ? "outgoingLight += (.055*strip+.022*lip+.020*rimLight)*mix(.12,1.,day);"
+            : "outgoingLight += (.08*strip+.074*lip+.065*rimLight)*mix(.12,1.,day);\noutgoingLight += vec3(1.,.92,.79)*pow(lip,6.)*.09*day;"}
           outgoingLight = mix(outgoingLight,amber,.16*(1.-upper));
           ${instanced ? "" : "outgoingLight=mix(outgoingLight,vec3(1.04,.97,.924),.24*day);"}
         ` : `
-          outgoingLight += (strip*.047+bevel*.125+rimLight*.064)*mix(.28,1.,day);
+          ${instanced ? "" : `
+          // A subpixel bevel can reflect a studio light into one MSAA sample.
+          // Roll off specular peaks before resolving, leaving the face sharp.
+          float edgeCoverage=1.-smoothstep(.002,.006+2.*fwidth(mouldEdge),mouldEdge);
+          vec3 glint=max(outgoingLight-totalDiffuse,vec3(0.));
+          float peak=max(glint.r,max(glint.g,glint.b));
+          float shoulder=peak*mix(24.,3.,day);
+          outgoingLight-=glint*(archiveProfile*edgeCoverage*shoulder/(1.+shoulder));
+          `}
+          outgoingLight += (${instanced ? "strip*.038+bevel*.024+rimLight*.018" : "strip*.047+bevel*.125+rimLight*.064"})*mix(.28,1.,day);
           outgoingLight = mix(outgoingLight,amber, .094*pow(1.-h,3.));
           ${instanced ? `
-          // Warm the broad top plane but keep a narrow white reflection on the lip.
-          float topWall=smoothstep(.94,1.,h);
-          float shoulder=smoothstep(.04,.21,abs(vMould.z));
-          outgoingLight *= mix(vec3(1.),vec3(.73,.596,.49),day*topWall*(1.-shoulder*.85));
+          // Smoothly warm the top plane without a razor-thin specular stripe that shimmers during vertical motion.
+          float topWall=smoothstep(.90,1.,h);
+          float shoulder=smoothstep(.02,.22,abs(vMould.z));
+          outgoingLight *= mix(vec3(1.),vec3(.86,.78,.70),day*topWall*(1.-shoulder*.35));
           ` : `
           float reveal=glassRevealAtHeight(archiveClarity,vArchiveHeight);
           float seal=1.-smoothstep(.001,.009+fwidth(mouldEdge),abs(mouldEdge-.034));
@@ -153,7 +196,11 @@ export function themeMaterial(material: THREE.Material, name: string, instanced 
           float outerShadow=smoothstep(.012,.045,mouldEdge)*(1.-smoothstep(.046,.125,mouldEdge));
           outgoingLight *= 1.-reveal*day*(.38*bevel+.053+.28*seal+.14*outerShadow);
           outgoingLight += vec3(.99,.96,.93)*(.2*lip+.11*line+.056*softbox)*(.45+.55*reveal)*mix(.22,1.,day);
-          outgoingLight += vec3(.16,.106,.061)*scan;
+          // Reveal includes the global clarity ramp. In the dark theme only
+          // light the moving front, not every pixel the scan has passed.
+          float progress=clamp(archiveClarity,0.,1.);
+          float front=4.*reveal*max(0.,progress-reveal)/max(progress,.001);
+          outgoingLight += mix(vec3(.038,.029,.019)*front,vec3(.16,.106,.061)*scan,day);
           // The translucent profile carries a second, recessed diffusion
           // plate. Keep its white border clear of the honeycomb etch.
           vec2 uv=vec2(vMould.x*.2+.5,h);
@@ -164,8 +211,8 @@ export function themeMaterial(material: THREE.Material, name: string, instanced 
           vec2 q=abs(dot(a,a)<dot(b,b)?a:b);
           float hex=max(q.y,dot(q,vec2(.866025,.5)));
           float lattice=smoothstep(.476,.5,hex)*smoothstep(.5,.94,uv.x);
-          float inset=smoothstep(.21,.222,uv.x)*smoothstep(.051,.061,mouldEdge);
-          vec3 pearl=mix(vec3(.025,.038,.042),vec3(.955,.925,.885),day);
+          float inset=mix(1.,smoothstep(.21,.222,uv.x),day)*smoothstep(.051,.061,mouldEdge);
+          vec3 pearl=mix(vec3(.024,.047,.076),vec3(.955,.925,.885),day);
           pearl*=1.-inset*(.045+.32*(1.-h)+.037*uv.x);
           pearl+=day*vec3(1.,.95,.90)*(.43*(1.-inset)+.29*exp(-abs(uv.x-.2)*8.));
           pearl*=1.-.31*exp(-abs(mouldEdge-.037)*75.)-.115*exp(-abs(mouldEdge-.1)*40.);
@@ -174,9 +221,26 @@ export function themeMaterial(material: THREE.Material, name: string, instanced 
           `}
         `}
         ${resin ? `
-          // Preserve the extraction and night treatments outside the rack.
+          // Compress broad white reflections on the rack, retaining a fine
+          // sky reflection on exposed edges. Leave inspection optics intact.
           #ifdef USE_TRANSMISSION
-            outgoingLight=mix(outgoingLight,physicalGlass,rackGlass*day);
+            vec3 smoke=physicalGlass/(1.+physicalGlass*6.)*vec3(.56,.65,.70);
+            // Couple light from the open slot into nearby edges. The array
+            // follows the moving origin continuously, including a selection change.
+            vec3 offset=slabSlot+vec3(0.,1.53,.18);
+            float slotDistance2=dot(offset*offset,vec3(.48,1.9,1.7));
+            // Keep the exposed file in the same luminance range as its
+            // neighbours. Only the smoked shelf uses this slot response.
+            float gap=resinSlot.w*.16/(.55+slotDistance2+2.*resinSlot.w);
+            float visibleLip=smoothstep(-.38,.62,slabPosition.y-max(blockers.x,blockers.z));
+            float edgeCatch=exp(-max(0.,3.7-vMould.y)*5.5);
+            smoke+=vec3(.058,.080,.100)*(bevel*.38+rimLight*.52+.14*edgeCatch);
+            smoke+=vec3(.125,.188,.255)*visibleLip*(.048+.065*edgeCatch+.075*strip);
+            float thicknessBand=clamp((slabPosition.z/sheetScale+.13)/.336,0.,1.);
+            float shoulderGlint=pow(abs(2.*thicknessBand-1.),4.);
+            smoke+=gap*vec3(.145,.16,.179)*(.43+.51*clearMargin()+.73*bevel);
+            smoke+=shoulderGlint*abs(slabNormal.x)*.18*(vec3(.024,.033,.048)+gap*vec3(.081,.093,.116));
+            outgoingLight=mix(outgoingLight,mix(smoke,physicalGlass,day),rackGlass);
           #endif
         ` : ""}
         #include <opaque_fragment>`);
@@ -190,7 +254,7 @@ export function themeMaterial(material: THREE.Material, name: string, instanced 
 
 type Baseline = { background: THREE.Color; fog?: THREE.Color; intensity: number; exposure: number; lights: { light: THREE.Light; intensity: number }[]; floor?: { material: THREE.MeshStandardMaterial; color: THREE.Color } };
 const scenes = new WeakMap<THREE.Scene, Baseline>();
-const background = new THREE.Color("#11181b"), floorColor = new THREE.Color("#192125"), mistColor = new THREE.Color("#263136");
+const background = new THREE.Color("#202b36"), floorColor = new THREE.Color("#17212a"), mistColor = new THREE.Color("#303d48");
 export function themeEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRenderer, amount: number) {
   let baseline = scenes.get(scene);
   if (!baseline) {

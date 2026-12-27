@@ -5,7 +5,7 @@ const {unzipSync} = require('fflate')
 const fs = require('node:fs')
 const assert = require('node:assert/strict')
 const {id,version} = require('../mod.json')
-const zip = unzipSync(fs.readFileSync('dist/'+id+'-'+version+'.zip'))
+const zip = unzipSync(fs.readFileSync((process.env.RHINE_OUT||'dist')+'/'+id+'-'+version+'.zip'))
 
 async function check(){
   const browser = await chromium.launch({executablePath:process.env.RHINE_CHROME,headless:true,

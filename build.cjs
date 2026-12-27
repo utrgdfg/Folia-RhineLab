@@ -1,6 +1,8 @@
 const fs = require('node:fs'), path = require('node:path')
 const esbuild = require('esbuild'), {zipSync} = require('fflate')
 const manifest = require('./mod.json')
+// Folium accepts prerelease suffixes on the host, but only x.y.z on mods.
+if (!/^\d+\.\d+\.\d+$/.test(manifest.version)) throw Error('Folia 模组版本必须为三段数字')
 const files = {}
 for (const name of ['client','terminal']) {
   const js = esbuild.buildSync({
@@ -24,6 +26,9 @@ delete files['terminal.mjs']
 files['client.mjs'] = Buffer.from(Buffer.from(files['client.mjs']).toString().replace('./terminal.mjs','./'+name))
 const size = Object.values(files).reduce((a,b)=>a+b.length,0)
 if(size>16*1024*1024 || Object.keys(files).length>300) throw Error('超过市场限制')
+if(process.argv.includes('--sync-mod') || process.argv.includes('--check-mod')) {
+  require('./scripts/mod-snapshot.cjs')('mod', files, process.argv.includes('--sync-mod'))
+}
 const out=process.env.RHINE_OUT || 'dist'
 fs.mkdirSync(out,{recursive:true})
 const zip=zipSync(files,{level:6,mtime:new Date(2026,11,12)})

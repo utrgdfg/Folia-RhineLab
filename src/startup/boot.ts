@@ -69,6 +69,7 @@ export class BootSequence {
   private poweredHTML: string;
   private lastAccess = "";
   private lastAuth = "";
+  private lastCoverUrl = "";
 
   constructor(private stage: HTMLElement, logoConfig: LogoConfig = { preset: "default" }) {
     stage.dataset.bootDurationMs = String(Math.round(BOOT_DURATION * 1000));
@@ -286,6 +287,8 @@ export class BootSequence {
     const img = box.querySelector<HTMLImageElement>("img")!;
     const fallback = box.querySelector<HTMLElement>(".welcome-media-cover span")!;
     if (media.coverUrl) {
+      if (media.coverUrl === this.lastCoverUrl) return;
+      this.lastCoverUrl = media.coverUrl;
       img.style.opacity = "0";
       img.hidden = false;
       fallback.hidden = false;
@@ -303,6 +306,7 @@ export class BootSequence {
         fallback.hidden = true;
       }
     } else {
+      this.lastCoverUrl = "";
       img.hidden = true;
       img.removeAttribute("src");
       fallback.hidden = false;
@@ -456,7 +460,7 @@ export class BootSequence {
     this.opacity(".welcome-heading", 1);
     const invertHead = s.welcomePanel > 0.45 && s.welcomeInk < 0.5;
     this.el(".welcome-heading").style.color = invertHead
-      ? "var(--boot-ink-inv)"
+      ? "var(--boot-wipe-ink, var(--boot-ink-inv))"
       : "var(--boot-ink)";
     this.el(".welcome-heading").style.opacity = String(
       s.welcomePanel > 0

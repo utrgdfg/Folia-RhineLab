@@ -22,20 +22,21 @@
   will-change:opacity
 }
 .lab.night .opening{
-  --boot-bg-1:#1e2320;
-  --boot-bg-2:#171b19;
-  --boot-bg-3:#121614;
-  --boot-ink:#ecefe9;
-  --boot-ink-inv:#151815;
-  --boot-panel:#ecefe9;
-  --boot-white:#1a1e1c;
+  --boot-bg-1:#172637;
+  --boot-bg-2:#101c29;
+  --boot-bg-3:#0d151f;
+  --boot-ink:#eef4f6;
+  --boot-ink-inv:#0d151f;
+  --boot-panel:#273b4c;
+  --boot-wipe-ink:var(--boot-ink);
+  --boot-white:#12202f;
   --boot-muted:rgba(236,239,233,.64);
   --boot-subtle:rgba(236,239,233,.38);
   --boot-line:rgba(236,239,233,.15);
-  --boot-accent:#f2a35e;
+  --boot-accent:#efc38b;
   --boot-light-arc:rgba(242,163,94,.48);
   --boot-curve:rgba(236,239,233,.07);
-  --boot-card:rgba(28,33,30,.78)
+  --boot-card:rgba(19,36,53,.78)
 }
 .opening-bg{
   position:absolute;inset:-6%;width:112%;height:112%;

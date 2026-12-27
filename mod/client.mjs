@@ -21,7 +21,7 @@ function activate(folium) {
       const reused = standby;
       standby = null;
       clearTimeout(reused.idleTimer);
-      reused.host.style.background = prefs.dark ? "#1b1e1a" : "#e8e5e1";
+      reused.host.style.background = prefs.dark ? "#0d151f" : "#eeebe6";
       container.append(reused.host);
       if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
         reused.host.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: "ease-out" });
@@ -47,7 +47,7 @@ function activate(folium) {
     destroyStandby();
     const host = document.createElement("div");
     host.style.cssText = "height:100%;width:100%;position:relative;overflow:hidden;";
-    host.style.background = prefs.dark ? "#1b1e1a" : "#e8e5e1";
+    host.style.background = "transparent";
     container.append(host);
     if (!matchMedia("(prefers-reduced-motion: reduce)").matches)
       host.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 260, easing: "ease-out" });
@@ -72,7 +72,7 @@ function activate(folium) {
       host.remove();
     };
     active = dispose;
-    import("./terminal-f2830cd36f27.mjs").then(({ start }) => {
+    import("./terminal-d4e82f222962.mjs").then(({ start }) => {
       if (!controller.signal.aborted) return start(root, folium, controller.signal, prefs);
     }).then((ctrl) => {
       if (controller.signal.aborted) return;

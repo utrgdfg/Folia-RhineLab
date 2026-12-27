@@ -21,6 +21,7 @@ import { ThemeWave } from "./theme-motion";
 import { themeMaterial, themeEnvironment } from "./theme-material";
 import {
   RhythmMotion,
+  rhythmFalloff,
   rhythmDisplacement,
   quietBands,
   type MusicBands,
@@ -37,7 +38,9 @@ import { normalizeQuality, type RenderQuality } from "./render-quality";
 import {
   applyTextureQuality,
   createAntialiasedComposer,
+  createDitheredOutputPass,
   createFxaaPass,
+  createSmaaPass,
   resizeQuality,
   updateFxaaResolution,
 } from "./quality-renderer";
@@ -126,6 +129,23 @@ const ease = (t: number) => {
 };
 // Cache raw GLB bytes across Folia home tab unmount/remount cycles (e.g. returning from fullscreen lyrics).
 const cachedGlbBuffers = new Map<string, Promise<ArrayBuffer>>();
+// Front bounds measured on the polymer opening in archive-cassette.glb.
+// The source insert leaves a .001 gap and has a .0008 bevel. At shelf
+// distance these turn into isolated specular pixels along the lower seam.
+// Match the opening exactly; the assembly viewer keeps its separate GLB.
+function createShelfInlay() {
+  const left = -2.2839770317077637, right = -2.0339770317077637;
+  const bottom = 3.4750967025756836, top = 3.7, front = .206, back = .202;
+  return new THREE.BoxGeometry(right-left,top-bottom,front-back)
+    .translate((left+right)/2,(bottom+top)/2,(front+back)/2);
+}
+
+// One continuous volume for ordinary rack cards. No internal reflective seam.
+// Preserve the carrier back (-.13) and clearance below the screw caps (.206).
+function createSeamlessShelfPolymer() {
+  return new THREE.BoxGeometry(4.986, 3.68, 0.332).translate(0, 1.85, 0.036);
+}
+
 function loadCachedGlb(url: string) {
   let promise = cachedGlbBuffers.get(url);
   if (!promise) {
@@ -165,6 +185,18 @@ function retainFrame(geometry: THREE.BufferGeometry) {
   geometry.setIndex(keep);
 }
 
+// In archive-cassette.glb the database text shares a mesh with the
+// internal ceramic parts. Only its raised print sits above the front plate.
+function retainCeramic(geometry: THREE.BufferGeometry) {
+  const p = geometry.getAttribute("position"), index = geometry.index;
+  const keep: number[] = [];
+  for (let i=0; i<(index?.count ?? p.count); i+=3) {
+    const a=index?index.getX(i):i, b=index?index.getX(i+1):i+1, c=index?index.getX(i+2):i+2;
+    if (Math.min(p.getZ(a),p.getZ(b),p.getZ(c)) <= .218) keep.push(a,b,c);
+  }
+  geometry.setIndex(keep);
+}
+
 export class ArchiveScene {
   private disposed = false;
   private coverGeneration = 0;
@@ -197,6 +229,7 @@ export class ArchiveScene {
   }
   private snapCamera = false;
   private entranceWave?: ArchiveCell & { seconds: number };
+  get arrivalActive() { return !!this.entranceWave; }
   startArrivalWave() {
     if (!this.reduced) this.entranceWave = { ...this.selectedCell, seconds: 0 };
   }
@@ -340,6 +373,7 @@ export class ArchiveScene {
   private playfield = {
     enabled: false,
     bands: quietBands(),
+    accents: quietBands(),
     strength: 1,
     flatten: 0,
     target: null as string | null,
@@ -347,6 +381,10 @@ export class ArchiveScene {
   };
   private flatMix = 0;
   private rhythm = new RhythmMotion();
+  private rhythmRange = .76;
+  private rhythmGain = 1;
+  private targetRange = .76;
+  setRhythmRange(range: number) { this.targetRange = range; }
   private rhythmStyle: RhythmStyle = "legacy";
   setRhythmStyle(style: RhythmStyle) {
     this.rhythmStyle = style;
@@ -365,9 +403,10 @@ export class ArchiveScene {
     flatten: number,
     target: string | null,
     breathing = true,
+    accents = bands,
   ) {
     const play = this.playfield;
-    play.enabled = enabled; play.bands = bands; play.strength = strength;
+    play.enabled = enabled; play.bands = bands; play.accents = accents; play.strength = strength;
     play.flatten = flatten; play.target = target; play.breathing = breathing;
   }
   setRelayActive(active: boolean) {
@@ -456,6 +495,9 @@ export class ArchiveScene {
       this.abortCover();
     } else if (!this.lastCoverImage && this.mediaArchive?.coverUrl) {
       this.frontDecalsDirty = true;
+      // While a viewer covers the shelf its update loop is suspended. Restart
+      // an interrupted cover decode now instead of waiting for the viewer to close.
+      if (this.assemblyUpgrade) this.requestFocusCover();
     }
   }
   private arrayIvoryMat?: THREE.MeshPhysicalMaterial;
@@ -522,6 +564,8 @@ export class ArchiveScene {
   private clearance = 0;
   private pulseGain = 1;
   private idleGain = 0;
+  private idleAmount = 1;
+  setIdleAmount(value:number){ this.idleAmount=THREE.MathUtils.clamp(value,0,1.8); }
   private lastInteraction = 0;
   private scanTime = 29.1;
   private scanBlend = 0;
@@ -646,6 +690,7 @@ export class ArchiveScene {
   private filingPath=false;
   private sectionPose=profileMotion(0);
   get profileCue(){return this.sectionPose}
+  profileSlide=0;
   setProfile(enabled:boolean){this.preferProfile=enabled;this.invalidate()}
   get profileActive(){return this.profile && !!this.targetDetail}
   get profileReturning(){return this.profile && !this.targetDetail && this.sectionTime>0}
@@ -669,7 +714,7 @@ export class ArchiveScene {
   private silence = quietBands();
   private quality = normalizeQuality(undefined);
   private appliedQuality = "";
-  private smaa = new SMAAPass();
+  private smaa = createSmaaPass();
   private fxaa = createFxaaPass();
   private aoKernelSize = 32;
   private displayHeight = 0;
@@ -866,9 +911,9 @@ export class ArchiveScene {
       () => this.ao,
     );
     this.composer.addPass(this.bokeh);
+    this.composer.addPass(createDitheredOutputPass());
     this.smaa.enabled = false;
     this.composer.addPass(this.smaa);
-    this.composer.addPass(new OutputPass());
     this.fxaa.enabled = false;
     this.composer.addPass(this.fxaa);
     this.bindPointer();
@@ -900,14 +945,14 @@ export class ArchiveScene {
       this.cells.push(cell);
     }
     for (const mesh of meshes) {
-      const geom = mesh.geometry
-        .clone()
-        .applyMatrix4(mesh.matrixWorld)
-        .scale(1, 1, 1);
       const source = mesh.material as THREE.MeshStandardMaterial;
       const name = source.name.replace(/\.\d+$/, "");
-      if (staticOptics.has(name)) { geom.dispose(); continue; }
+      if (staticOptics.has(name)) continue;
+      const geom = name === "Index_Inlay"
+        ? createShelfInlay()
+        : mesh.geometry.clone().applyMatrix4(mesh.matrixWorld);
       if (name === "Optical_Edges") retainFrame(geom);
+      if (name === "Internal_Ceramic") retainCeramic(geom);
       const mat = name==="Index_Inlay" ? new THREE.MeshPhysicalMaterial({
         name:source.name,roughness:source.roughness,metalness:source.metalness,
         transmission:.001,thickness:.02,ior:1.46
@@ -1025,6 +1070,8 @@ export class ArchiveScene {
       }
       if (name === "Optical_Diffuser") arrayMat.color.set("#916e54");
       if (name === "Ivory_Edges") {
+        // Retain the low palette for the returning hero's material transition.
+        // Only the full model has a separate frame.
         arrayMat.transmission = .72;
         arrayMat.thickness = .21;
         arrayMat.ior = 1.47;
@@ -1035,19 +1082,28 @@ export class ArchiveScene {
         );
         arrayMat.roughness = 0.38;
         this.arrayIvoryMat = arrayMat as THREE.MeshPhysicalMaterial;
+        this.appearance.register(name, mat, arrayMat);
+        continue;
       }
       if (name === "Index_Inlay") {
         arrayMat.color.set("#b6a58e");
         arrayMat.metalness = 0.05;
+        this.appearance.register(name, mat, arrayMat);
+        // Normal rack cards now use a solid seamless Frosted_Polymer plate without
+        // the upper-left index cutout, so no extra instanced Index_Inlay mesh is needed.
+        continue;
       }
       this.appearance.register(name, mat, arrayMat);
       this.themeAttribute ??= new THREE.InstancedBufferAttribute(
         new Float32Array(count),
         1,
       ).setUsage(THREE.DynamicDrawUsage);
-      geom.setAttribute("archiveTheme", this.themeAttribute);
+      const instGeom = name === "Frosted_Polymer"
+        ? createSeamlessShelfPolymer()
+        : geom;
+      instGeom.setAttribute("archiveTheme", this.themeAttribute);
       themeMaterial(arrayMat, name, true, this.subduedIndex, this.resin);
-      const inst = new THREE.InstancedMesh(geom, arrayMat, count);
+      const inst = new THREE.InstancedMesh(instGeom, arrayMat, count);
       // All surfaces move rigidly together; share the transform buffer on the GPU.
       inst.receiveShadow = true;
       inst.frustumCulled = false;
@@ -1055,6 +1111,17 @@ export class ArchiveScene {
       if(name==="Optical_Diffuser"){
         inst.renderOrder=4;
         this.films=new FilmStack(inst);
+        // The closed rack's opaque-output glass already samples the entire
+        // film stack in the transmission pass. Avoid compositing all layers
+        // a second time under it. Keep the capture, shadow and open-file paths.
+        inst.userData.excludeFromAO = true;
+        let filmCount = 0;
+        inst.onBeforeRender = renderer => {
+          filmCount = inst.count;
+          if (this.resin.arrayRack.value === 1 && !this.superPerformance &&
+              renderer.getRenderTarget() === this.composer.readBuffer) inst.count = 0;
+        };
+        inst.onAfterRender = () => { inst.count = filmCount; };
         this.shadowCoverage=new ArchiveShadowCoverage(inst);
         this.scene.add(this.shadowCoverage.mesh);
       }else{
@@ -1087,6 +1154,7 @@ export class ArchiveScene {
     );
     label.position.set(-1.36, 3.04, 0.255);
     label.userData.dynamicDecal = true;
+    label.userData.excludeFromAO = true;
     label.userData.printedLabel = true;
     label.visible = false;
     this.mediaLabel = label;
@@ -1112,6 +1180,7 @@ export class ArchiveScene {
     this.mediaCover.renderOrder = 3;
     this.mediaCover.visible = false;
     this.mediaCover.userData.dynamicDecal = true;
+    this.mediaCover.userData.excludeFromAO = true;
     this.mediaCover.userData.keepColor = true;
     this.mediaCover.userData.explodeDepth = 1.4;
     this.mediaCover.userData.baseZ = COVER_POSITION[2];
@@ -1131,6 +1200,7 @@ export class ArchiveScene {
     this.mediaTopSpine.renderOrder = 2;
     this.mediaTopSpine.visible = false;
     this.mediaTopSpine.userData.dynamicDecal = true;
+    this.mediaTopSpine.userData.excludeFromAO = true;
     this.mediaTopSpine.userData.topSpine = true;
     this.mediaTopSpine.userData.keepColor = true;
     this.mediaTopSpine.userData.explodeDepth = 1.4;
@@ -1295,6 +1365,7 @@ export class ArchiveScene {
       this.paintMediaArtwork(undefined,false);
       if (this.mediaCover) this.mediaCover.visible = true;
     }
+    if (nextCover !== previousCover) this.assemblyUpgrade?.();
     this.renderState.invalidate();
   }
 
@@ -1434,7 +1505,7 @@ export class ArchiveScene {
       if (this.disposed || request !== this.coverGeneration || url !== this.mediaArchive?.coverUrl) return;
       this.spines?.supplyCover(this.mediaArchive.id, url, image);
       this.paintMediaArtwork(image, true);
-      this.assemblyUpgrade?.(image);
+      this.assemblyUpgrade?.();
       this.mediaCover.visible = true;
       this.renderState.invalidate();
     } catch {
@@ -1498,15 +1569,9 @@ export class ArchiveScene {
     textures: THREE.Texture[],
   ) {
     if (!this.mediaArchive?.title) return;
-    // Keep a stable snapshot while inspecting. A late decode can upgrade only this song.
-    const url = this.mediaArchive.coverUrl;
-    if (!this.lastCoverImage) this.paintMediaArtwork(undefined, false);
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = 1024;
-    const ctx = canvas.getContext("2d")!;
-    const thumb = !this.lastCoverImage && getPersistentCover(url);
-    ctx.drawImage(thumb || this.mediaCoverCanvas, 0, 0, 1024, 1024);
-    const texture = new THREE.CanvasTexture(canvas);
+    // Distinct WebGL contexts can share the decoded pixels. The generation
+    // check in loadMediaCover prevents a late result repainting the next song.
+    const texture = new THREE.CanvasTexture(this.mediaCoverCanvas);
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
     textures.push(texture);
@@ -1517,19 +1582,21 @@ export class ArchiveScene {
     mesh.userData.assemblyPart = "cover";
     model.add(mesh);
     meshes.push(mesh);
-    if (this.coverPending) {
-      const request = this.coverGeneration;
-      const upgrade = (image: HTMLImageElement) => {
-        if (request !== this.coverGeneration || url !== this.mediaArchive?.coverUrl || !image) return;
-        ctx.drawImage(this.mediaCoverCanvas, 0, 0);
-        texture.needsUpdate = true;
-      };
-      this.assemblyUpgrade = upgrade;
-      return () => { if (this.assemblyUpgrade === upgrade) this.assemblyUpgrade = undefined; };
-    }
+    const upgrade = () => {
+      const thumb = !this.lastCoverImage && getPersistentCover(this.mediaArchive?.coverUrl);
+      if (!this.lastCoverImage) {
+        if (!thumb) this.paintMediaArtwork(undefined, false);
+        this.requestFocusCover();
+      }
+      texture.image = thumb || this.mediaCoverCanvas;
+      texture.needsUpdate = true;
+    };
+    upgrade();
+    this.assemblyUpgrade = upgrade;
+    return () => { if (this.assemblyUpgrade === upgrade) this.assemblyUpgrade = undefined; };
   }
 
-  private assemblyUpgrade?: (image: HTMLImageElement) => void;
+  private assemblyUpgrade?: () => void;
   private assemblyTemplate?: Promise<THREE.Group>;
   async createAssemblyModel() {
     this.assemblyTemplate ??= loadCachedGlb(
@@ -1568,11 +1635,8 @@ export class ArchiveScene {
     this.appearance.apply(model, 1);
     this.appearance.setClarity(model, this.modelClarity());
     this.appearance.setTheme(model, this.themeAmount);
-    const canvas = document.createElement("canvas");
-    canvas.width = this.labelCanvas.width;
-    canvas.height = this.labelCanvas.height;
-    canvas.getContext("2d")!.drawImage(this.labelCanvas, 0, 0);
-    const texture = new THREE.CanvasTexture(canvas);
+    // The viewer has a separate WebGL context but follows the same file.
+    const texture = new THREE.CanvasTexture(this.labelCanvas);
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.anisotropy = this.renderer.capabilities.getMaxAnisotropy();
     const textures = [texture];
@@ -1592,6 +1656,14 @@ export class ArchiveScene {
       "Printed_Canvas",
     );
     label.userData.themeAmount.value = this.themeAmount;
+    const refreshLabel = () => {
+      label.visible = Boolean(this.mediaArchive?.title);
+      if (label.visible) {
+        this.drawLabel(this.selectedRecord);
+        texture.needsUpdate = true;
+      }
+    };
+    refreshLabel();
     model.add(label);
     meshes.push(label);
     const releaseCover = this.addMediaAssemblyDecals(model, meshes, textures);
@@ -1599,6 +1671,7 @@ export class ArchiveScene {
     model.add(mechanism.root,mechanism.lenses);
     return {
       model,
+      refreshLabel,
       setClarity: (value: number) => this.appearance.setClarity(model, value),
       updateMechanism: (
         dt: number,
@@ -1607,6 +1680,8 @@ export class ArchiveScene {
         dark: number,
         reduced: boolean,
         accentHex?: string,
+        optics=false,
+        idle=true,
       ) =>
         mechanism.update(dt, {
           active: true,
@@ -1617,6 +1692,7 @@ export class ArchiveScene {
           dark,
           reduced,
           accentHex: accentHex || this.accentHex,
+          optics,idle,
         }),
       dispose: () => {
         releaseCover?.();
@@ -2017,7 +2093,10 @@ export class ArchiveScene {
     ).setUsage(THREE.DynamicDrawUsage);
     matrix.array.set(this.instances[0].instanceMatrix.array);
     for (const inst of this.instances) {
+      // Mesh disposal releases instanceMatrix only. Release the old shared
+      // archiveTheme buffer while it is still attached to the geometry.
       inst.dispose();
+      inst.geometry.dispose();
       inst.instanceMatrix = matrix;
     }
     const previousTheme = this.themeAttribute;
@@ -2305,6 +2384,15 @@ export class ArchiveScene {
     }
     this.archiveMomentum = null;
   }
+  private detailTilt = true;
+  private detailPointer = new THREE.Vector2();
+  private detailTiltPose = new THREE.Vector2();
+  setDetailTilt(enabled: boolean) {
+    if (this.detailTilt === enabled) return;
+    this.detailTilt = enabled;
+    if (!enabled) this.detailPointer.set(0, 0);
+    this.invalidate();
+  }
   private bindPointer() {
     const canvas = this.renderer.domElement;
     let activePointer: number | null = null;
@@ -2581,9 +2669,30 @@ export class ArchiveScene {
       },
       { ...{ passive: false }, signal: this.inputEvents.signal },
     );
-    window.addEventListener("blur", () => this.cancelPointer(), {
+    window.addEventListener("blur", () => {
+      this.cancelPointer();
+      this.detailPointer.set(0, 0);
+    }, {
       signal: this.inputEvents.signal,
     });
+    window.addEventListener(
+      "pointermove",
+      (e) => {
+        if (!this.detailTilt || e.pointerType !== "mouse" || !this.profile || this.container.closest("[inert]")) return;
+        const rect=this.container.getBoundingClientRect();
+        const w = Math.max(1, rect.width), h = Math.max(1, rect.height);
+        this.detailPointer.set(
+          THREE.MathUtils.clamp(((e.clientX-rect.left) / w) * 2 - 1, -1, 1),
+          THREE.MathUtils.clamp(((e.clientY-rect.top) / h) * 2 - 1, -1, 1),
+        );
+      },
+      { passive: true, signal: this.inputEvents.signal },
+    );
+    document.addEventListener(
+      "pointerleave",
+      () => this.detailPointer.set(0, 0),
+      { signal: this.inputEvents.signal },
+    );
     document.addEventListener(
       "visibilitychange",
       () => {
@@ -2843,14 +2952,10 @@ export class ArchiveScene {
       ? 0
       : THREE.MathUtils.lerp(
           this.idleGain,
-          idle
-            ? this.playfield.enabled
-              ? this.playfield.breathing && !this.relayActive
-                ? 1 - this.playfield.bands.activity
-                : 0
-              : 1
+          idle && this.playfield.breathing && !this.relayActive
+            ? this.idleAmount*(this.playfield.enabled ? 1-.68*this.playfield.bands.activity : 1)
             : 0,
-          1 - Math.exp(-dt * (idle ? 0.95 : 3.2)),
+          1 - Math.exp(-dt * (idle && this.idleAmount>0 ? 1.35 : 5.2)),
         );
     this.pulseGain = THREE.MathUtils.lerp(
       this.pulseGain,
@@ -2862,8 +2967,12 @@ export class ArchiveScene {
     if (activeGlide && this.pulseGain < 0.02) this.pulses = [];
     const play = this.playfield;
     const activePlay = !cinematic && !this.targetDetail && play.enabled;
+    // Keep preference and extraction transitions separate from beat motion.
+    const rhythmBlend=1-Math.exp(-dt*14);
+    this.rhythmRange+=(this.targetRange-this.rhythmRange)*rhythmBlend;
+    this.rhythmGain+=((this.targetDetail?0:play.strength)-this.rhythmGain)*rhythmBlend;
     const rhythm = this.rhythm.update(
-      activePlay && !this.reduced ? play.bands : this.silence,
+      activePlay && !this.reduced ? play.accents : this.silence,
       time,
       dt,
       this.rhythmStyle,
@@ -2911,7 +3020,7 @@ export class ArchiveScene {
     const hasPulses = !cinematic && this.motion.selectionWave && this.pulses.length > 0 && this.pulseGain > 0.001;
     const hasRelay = this.relayLifts.size > 0;
     const hasHover = this.hoverLifts.size > 0;
-    const hasRhythm = activePlay && !this.reduced && play.strength > 0 && play.bands.activity > 0.0001;
+    const hasRhythm = !cinematic && play.enabled && !this.reduced && this.rhythmGain>.0001;
     const field = (row: number, lane: number, cachedScreenX?: number) => {
       if (cinematic)
         return cinematicField(
@@ -2966,12 +3075,12 @@ export class ArchiveScene {
         pulseHeight +
         (wave ? arrivalWave(wave.seconds, row - wave.row + travel, lane - wave.lane) : 0) +
         (hasRhythm
-          ? rhythmDisplacement(
-              row,
-              lane,
+          ? rhythmFalloff(distance,lane-this.laneFocus.value,this.rhythmRange)*rhythmDisplacement(
+              distance,
+              lane-this.laneFocus.value,
               time,
               play.bands,
-              play.strength,
+              this.rhythmGain,
               rhythm,
               cachedScreenX ?? screenX(row, lane),
             )
@@ -3135,7 +3244,10 @@ export class ArchiveScene {
       cinematic || launchCurves || this.targetDetail > 0 || this.detail > 0.03,
     );
     for (const child of this.model.children) {
-      if (child.userData.detailOnly) child.visible = showInterior;
+      // The projected dossier already carries its own print, including
+      // when the system supplies only a small thumbnail.
+      if (child.userData.detailOnly) child.visible = showInterior &&
+        (!profile || child.userData.surface !== "Printed_Label");
     }
     const mechActive =
       !cinematic &&
@@ -3282,14 +3394,30 @@ export class ArchiveScene {
     const aperture=ease((slotLift-.04)/(this.pv ? restingLift-.04 : .64));
     // Extraction only changes elevation. Reframing belongs to the camera.
     const selectedTiltWeight = 1 - ease(this.lift.value / restingLift);
+    const wantTiltX = !cinematic && this.detailTilt && !this.reduced && panel > 0.01 ? this.detailPointer.x : 0;
+    const wantTiltY = !cinematic && this.detailTilt && !this.reduced && panel > 0.01 ? this.detailPointer.y : 0;
+    const tiltBlend = 1 - Math.exp(-Math.min(dt, 0.05) * 6.5);
+    this.detailTiltPose.x += (wantTiltX - this.detailTiltPose.x) * tiltBlend;
+    this.detailTiltPose.y += (wantTiltY - this.detailTiltPose.y) * tiltBlend;
+    if (Math.abs(this.detailTiltPose.x) < 1e-4 && wantTiltX === 0) this.detailTiltPose.x = 0;
+    if (Math.abs(this.detailTiltPose.y) < 1e-4 && wantTiltY === 0) this.detailTiltPose.y = 0;
+    const profileYaw = this.detailTiltPose.x * 0.145 * panel;
+    const profilePitch = this.detailTiltPose.y * 0.032 * panel;
+    if (profilePitch !== 0) {
+      // Pivot subtle pitch around the card's vertical centre (y = 1.85) so it never drifts up/down.
+      this.model.position.y += 1.85 * (1 - Math.cos(profilePitch));
+      this.model.position.z -= 1.85 * Math.sin(profilePitch);
+    }
     this.model.rotation.set(
       (field(selectedRow + 0.5, selectedLane) -
         field(selectedRow - 0.5, selectedLane)) *
         0.024 *
         (1 - detail) *
         selectedTiltWeight +
-        tiltX * selectedTiltWeight,
-      cinematic ? 0 : this.rotation + (launchCurves?.yaw??0) * (trackingFile && !this.launch?.fromDetail ? -1 : 1),
+        tiltX * selectedTiltWeight +
+        profilePitch,
+      (cinematic ? 0 : this.rotation + (launchCurves?.yaw??0) * (trackingFile && !this.launch?.fromDetail ? -1 : 1)) +
+        profileYaw,
       tiltZ * selectedTiltWeight,
     );
     // Measured from frame 787: X edge (382,-204), adjacent row (78,38).
@@ -3468,7 +3596,7 @@ export class ArchiveScene {
       const framingHold = this.pv && !framing.portrait ? 1-this.studyReadout : 0;
       const center = THREE.MathUtils.lerp(.345,.489,this.studyTurn);
       const fileX = THREE.MathUtils.lerp(framing.detailX,center,framingHold);
-      const aimX = THREE.MathUtils.lerp(THREE.MathUtils.lerp(trackingFile?pose.x:fileX,layout.x,panel), 0.5, launchCenter);
+      const aimX = THREE.MathUtils.lerp(THREE.MathUtils.lerp(trackingFile?pose.x:fileX,layout.x+this.profileSlide,panel), 0.5, launchCenter);
       const plateY=THREE.MathUtils.lerp(.548,.607,this.studyTurn);
       const filmY=THREE.MathUtils.lerp(plateY,.546,cue?.push??0);
       const aimY = THREE.MathUtils.lerp(THREE.MathUtils.lerp(trackingFile?pose.y:THREE.MathUtils.lerp(framing.detailY,filmY,framingHold),layout.y,panel), .47, launchCenter);
@@ -3560,7 +3688,7 @@ export class ArchiveScene {
 
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();
-    this.sectionStrip.update(this.camera,trackingFile?pose.strip:panel,this.themeAmount,this.reduced ? 0 : dt);
+    this.sectionStrip.update(this.camera,trackingFile?pose.strip:panel,this.themeAmount,this.reduced ? 0 : Math.min(elapsed,.15));
     // Build and compact the instance set only after the actual damped camera
     // is final for this frame. Picking uses the same packed index-to-cell map.
     const fixed = (Boolean(cinematic) || !this.looping) && !responsiveOpening;
@@ -3646,7 +3774,7 @@ export class ArchiveScene {
     if (matricesChanged || countChanged) this.boundsDirty = true;
     this.themeUpdates?.commit();
     this.resin.update(this.light,this.model.position,this.instances[0],this.outgoing,
-      aperture*(1-.18*this.glideMix)*(1-fogTheme),detail,rackView,source,
+      aperture*(1-.18*this.glideMix)*(1-.74*fogTheme),detail,rackView,source,
       trackingFile ? pose.turn : detail);
     this.spines ??= new SpineAtlas(this.scene, this.spineInk);
     // Keep spine tile indices locked to the frustum-compacted instanceMatrix even
@@ -3714,8 +3842,8 @@ export class ArchiveScene {
     gate.project(this.camera);
     filament.set(.5+.5*gate.x,.5+.5*gate.y,this.resin.slot.w,shelfHaze+inspectionHaze*(1-pose.turn));
     bokehUniforms.aperture.value =
-      (THREE.MathUtils.lerp(0.0003, 0.0008, detail) *
-        this.quality.depthOfField * (1-.98*panel) * (1 + (this.pv ? 1.65*(1-this.printLevel)*(1-detail) : 0))) /
+      (THREE.MathUtils.lerp(0.00018, 0.00052, detail) *
+        this.quality.depthOfField * (1-.98*panel) * (1 + (this.pv ? .42*(1-this.printLevel)*(1-detail) : 0))) /
       100;
     this.renderer.info.reset();
     if (!cue || cue.opacity===0)this.film?.release();
@@ -3727,6 +3855,7 @@ export class ArchiveScene {
     // material/matrix snapshot on those busy frames; capture when it settles.
     if (
       matricesChanged || filmChanged ||
+      (this.sectionStrip.strip.visible && !this.reduced) ||
       cinematic ||
       mechActive ||
       Boolean(this.launch) ||
@@ -3813,7 +3942,7 @@ export class ArchiveScene {
     this.renderedFrames++;
     // Maintain consistent full configured quality (AO, soft DOF, transmission, continuous shadows)
     // throughout entrance waves and transitions so there is never a visible quality pop.
-    this.ao.setStrength(this.pv ? THREE.MathUtils.lerp(.36+.64*this.themeAmount,.06,ease(detail)) : 1);
+    this.ao.setStrength(this.pv ? THREE.MathUtils.lerp(.34-.04*this.themeAmount,.06,ease(detail)) : .42);
     const wantAO = this.quality.aoSamples > 0;
     if (this.ao.enabled !== wantAO) this.ao.enabled = wantAO;
     const wantBokeh = this.quality.depthOfField > 0;
@@ -3861,6 +3990,17 @@ export class ArchiveScene {
   }
   get decryptionFrame() {
     return this.decryption.frame;
+  }
+  // A study already shows the exposed mechanism. Join the extraction at
+  // the face-on pose, before the glass and section index move into place.
+  resumeProfile() {
+    if(!this.targetDetail || !profileFrame(this.container.clientWidth,this.container.clientHeight).enabled)return;
+    this.sectionTime=2.41;
+    this.profile=true;
+    this.shotSkipped=false;
+    this.filingPath=false;
+    this.returnY=null;
+    this.invalidate();
   }
   finishDecryption() {
     this.decryption.finish();

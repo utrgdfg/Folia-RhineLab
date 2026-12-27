@@ -35,6 +35,12 @@ function station(t:number){
   return {p,n,ray,spin,rake,lamp,gradient,scale:new V(w/48.4,h/34.55,.925).multiplyScalar(k)}
 }
 const stocks=Array.from({length:LOOP_FILES},(_,i)=>station(i/LOOP_FILES))
+// The two lobes wind in opposite directions. The signed normal vanishes
+// at both crossings, keeping the front and rear stacks in registration.
+const outward=stocks.map((_,i)=>{
+  const tangent=stocks[(i+1)%LOOP_FILES].p.clone().sub(stocks[(i+LOOP_FILES-1)%LOOP_FILES].p)
+  return new V(tangent.y,-tangent.x,0).normalize().multiplyScalar(cos(tau*i/LOOP_FILES))
+})
 const matrix=new THREE.Matrix4(),u=new V(),v=new V(),w=new V(),axis=new V(),ray=new V()
 const q=new THREE.Quaternion()
 
@@ -235,7 +241,7 @@ export class LoopFlight {
   private lens=0
   private sx=0
   private sy=0
-  update(loop:THREE.InstancedMesh,f:number,spin:number){
+  update(loop:THREE.InstancedMesh,f:number,spin:number,music?:{low:number,mid:number,high:number}){
     cameraRig(f)
     if(f<5342)curve(lensKeys,f,focus)
     else {focus[0]=values[4];focus[1]=values[5];focus[2]=values[6]}
@@ -248,6 +254,7 @@ export class LoopFlight {
     this.sx=focus[1];this.sy=focus[2]
     const o=this.pose,scale=16/pivot.length()
     const visible=loop.geometry.getAttribute('reveal') as THREE.InstancedBufferAttribute
+    const moving=music && music.low+music.mid+music.high>.0001
     for(let j=0;j<LOOP_FILES;j++){
       let opacity=1
       if(j>=38&&j<=86&&f<5349){
@@ -264,6 +271,15 @@ export class LoopFlight {
         }else if(j>=17&&j<=86)opacity=ease(f,5349,5358)
         else opacity=ease(f,5334,5344)
         o.rotateZ(spin)
+        if(moving){
+          // Move each sleeve along the fitted rail normal in film pixels.
+          // Long waves wrap at the seam. Leave the lens and spin clock alone.
+          const a=tau*j/LOOP_FILES
+          const swell=music.low*(17+5*cos(2*a+3*spin))
+          const ripple=music.mid*sin(3*a+4*spin)
+          o.position.addScaledVector(outward[j],swell+8*ripple)
+          o.rotateZ(rad*(4*ripple+6*music.high*sin(5*a+6*spin)))
+        }
       }
       o.position.multiplyScalar(scale);o.position.z+=16
       o.scale.multiplyScalar(scale)

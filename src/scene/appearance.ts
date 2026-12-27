@@ -41,6 +41,18 @@ export class CardAppearance {
       palette.low.clearcoat *= .8;
     }
     palette.low.clearcoatRoughness = soft ? .38 : .25;
+    // The shelf insert fills a hole in the same polymer sheet. Use the
+    // chosen glass finish there as well, including half-resolution refraction.
+    const index=this.palettes.get("Index_Inlay")?.low;
+    if(index){
+      glassValues(index,array);
+      index.roughness=palette.low.roughness;
+      index.clearcoat=palette.low.clearcoat;
+      index.clearcoatRoughness=palette.low.clearcoatRoughness;
+      index.attenuationColor.copy(palette.low.attenuationColor);
+      index.color.copy(palette.low.color);
+      index.metalness=palette.low.metalness;
+    }
     this.glassRoughness.value.set(palette.low.roughness, focus[1], clear[1]);
   }
   disposeSources(alreadyDisposed: ReadonlySet<THREE.Material> = new Set()) {
@@ -58,6 +70,8 @@ export class CardAppearance {
   }
 
   prepare(group: THREE.Group,resin?:ResinLight) {
+    // The flush insert follows the same profile transition as its shell.
+    const profile={value:0};
     for (const child of group.children) {
       if (!(child instanceof THREE.Mesh) || !child.material) continue;
       const mesh = child;
@@ -76,7 +90,7 @@ export class CardAppearance {
         mesh.renderOrder = mat.userData.opticalOrder;
       mesh.userData.appearance = amount;
       mesh.userData.glassClarity = clarity;
-      const profile=mesh.userData.profile={value:0};
+      mesh.userData.profile=profile;
       const inspectionFrost=mesh.userData.inspectionFrost={value:0};
       mat.onBeforeCompile = (shader) => {
         if (mat.userData.opticalOrder)
@@ -86,7 +100,10 @@ export class CardAppearance {
         shader.fragmentShader =
           "uniform float archiveQuality;\nuniform float archiveClarity;\n" +
           shader.fragmentShader;
-        if (name === "Frosted_Polymer") {
+        if (name === "Index_Inlay") {
+          shader.uniforms.archiveProfile=profile;
+          shader.fragmentShader="uniform float archiveProfile;\n"+shader.fragmentShader;
+        } else if (name === "Frosted_Polymer") {
           shader.uniforms.archiveProfile=profile;
           shader.uniforms.inspectionFrost=inspectionFrost;
           shader.uniforms.archiveGlass = this.glassRoughness;

@@ -381,6 +381,10 @@ export class SpineAtlas {
     const geo = createSpineGeometry(this.tiles)
     const mat = ink.material(this.texture)
     this.mesh = new THREE.InstancedMesh(geo, mat, 512)
+    // The normal/depth override ignores the ink shader's transparent pixels.
+    // A decal must never cast an occlusion stripe above the actual card.
+    this.mesh.userData.excludeFromAO = true
+    this.mesh.visible = false
     this.mesh.frustumCulled = false
     this.mesh.count = 0
     this.mesh.renderOrder = 2
@@ -391,6 +395,7 @@ export class SpineAtlas {
     if (required <= this.tileCapacity) return false
     const cap = Math.max(required, this.tileCapacity * 2)
     this.tileCapacity = cap
+    this.mesh.geometry.dispose()
     this.tiles = new THREE.InstancedBufferAttribute(new Float32Array(cap * 2).fill(-1), 2)
     this.mesh.geometry.setAttribute('tile', this.tiles)
     return true
@@ -651,7 +656,7 @@ export class SpineAtlas {
   }
 
   get hasPendingTexture() {
-    return this.textureDirty || this.pendingCovers.length > 0
+    return this.mesh.visible && (this.textureDirty || this.pendingCovers.length > 0)
   }
 
   /**
@@ -714,6 +719,8 @@ export class SpineAtlas {
     extraProtectedIds?: Iterable<string>,
     strictDefer = false,
   ) {
+    this.mesh.visible = this.ink.visibility.value > 0 || this.ink.coverVisibility.value > 0
+    if (!this.mesh.visible) return
     // Share the exact same GPU instanceMatrix buffer with the cassette array:
     // zero matrix copy, zero sorting, and 100% immune to index-shift flicker when cards enter/leave the frustum!
     if (this.mesh.instanceMatrix !== source.instanceMatrix) {
@@ -749,6 +756,9 @@ export class SpineAtlas {
       if (track) {
         tile = this.cache.get(track.id)
         if (tile) {
+          // A queued song may have acquired its first cover since preload.
+          // Keep the slot. The normal visible queue below handles retries.
+          if (!tile.url && track.coverUrl) tile.url = track.coverUrl
           // Repeated loop copies share one slot. Below capacity no eviction is possible.
           if (this.cache.size >= SLOTS && tile.touchedFrame !== this.frame) {
             tile.touchedFrame = this.frame

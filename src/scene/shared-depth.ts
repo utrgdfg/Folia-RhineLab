@@ -22,6 +22,38 @@ export class SharedDepthAO extends SSAOPass {
     // multiplier), never black, when the camera lifts above the rack.
     this.copyMaterial.fragmentShader=this.copyMaterial.fragmentShader.replace(
       'gl_FragColor = opacity * texel;', 'gl_FragColor = mix(vec4(1.), texel, opacity);');
+    // The box blur used to pull unoccluded end faces into the neighbouring
+    // shadow, leaving a bright vertical seam. Carry the existing view normal
+    // in spare channels so the 5x5 filter needs no second normal lookup per tap.
+    this.ssaoMaterial.fragmentShader=this.ssaoMaterial.fragmentShader.replace(
+      'vec3( 1.0 - occlusion ), 1.0','1.0 - occlusion, viewNormal');
+    this.blurMaterial.fragmentShader=`
+      uniform sampler2D tDiffuse;
+      uniform vec2 resolution;
+      varying vec2 vUv;
+      void main(){
+        vec2 sum=vec2(0.), face=vec2(0.), endFace=vec2(0.);
+        float coverage=0.;
+        for(int y=-2;y<=2;y++) for(int x=-2;x<=2;x++){
+          vec4 tap=texture2D(tDiffuse,vUv+vec2(x,y)/resolution);
+          float upright=1.-smoothstep(.5,.8,abs(tap.b));
+          float weight=1.-.31*upright*smoothstep(.62,1.,tap.r);
+          vec2 sampleAO=vec2(tap.r,1.)*weight;
+          sum+=sampleAO;
+          // The exposed short end and occluded long face have opposite
+          // horizontal normals. Filter them separately at vertical joints.
+          float plane=smoothstep(.25,.7,tap.g);
+          face+=sampleAO*(plane*upright);
+          endFace+=sampleAO*((1.-plane)*upright);
+          coverage+=plane*upright;
+        }
+        // Coverage across the footprint avoids a binary centre-normal
+        // decision as a moving edge crosses the single-sampled depth pass.
+        float seam=smoothstep(.1,3.,min(face.y,endFace.y));
+        float separate=mix(endFace.x/max(endFace.y,.001),face.x/max(face.y,.001),
+                           smoothstep(.33,.67,coverage/25.));
+        gl_FragColor=vec4(vec3(mix(sum.x/sum.y,separate,seam)),1.);
+      }`;
     // PR #15: fullscreen AO targets never use a depth attachment.
     this.ssaoRenderTarget.depthBuffer = false;
     this.blurRenderTarget.depthBuffer = false;
@@ -94,15 +126,16 @@ export class SharedDepthBokeh extends BokehPass {
     this.materialBokeh.uniforms.filament={value:new THREE.Vector4()};
     this.materialBokeh.fragmentShader='uniform float archiveField; uniform vec4 filament;\n'+
       this.materialBokeh.fragmentShader.replace('vec2 dofblur9 =', `
-        // Tilt across the new rack, keeping both rows of fasteners legible.
+        // Tilt across the new rack, keeping both rows of fasteners legible and
+        // avoiding hard foreground/background blur halos along upper card edges.
         float gap=factor-.244*5.984*aspect*(vUv.x-.28);
-        float defocus = smoothstep(.48,4.6,abs(gap));
-        float periphery = smoothstep(.18,.51,length((vUv-vec2(.38,.52))*vec2(.86,1.)));
+        float defocus = smoothstep(.9,5.8,abs(gap));
+        float periphery = smoothstep(.24,.64,length((vUv-vec2(.38,.52))*vec2(.86,1.)));
         // Three uses focus + viewZ. Positive gaps lie in front of the
-        // focal plane. Keep the distant fasteners legible through the fog.
-        float radius = .00129+.00121*defocus+.00043*periphery
-          +.0042*smoothstep(3.2,7.4,gap)
-          +.00049*smoothstep(.32,1.94,-gap)*(1.-smoothstep(2.2,4.3,-gap));
+        // focal plane. Keep near and distant card edges softly feathered.
+        float radius = .00036+.00048*defocus+.00020*periphery
+          +.00105*smoothstep(4.5,9.5,gap)
+          +.00022*smoothstep(.65,2.6,-gap)*(1.-smoothstep(2.8,5.0,-gap));
         dofblur=mix(dofblur,vec2(radius),archiveField);
         vec2 dofblur9 =`).replace('gl_FragColor.a = 1.0;',`
         // Porcelain, in scene-linear space. Reuse the existing colour/depth
@@ -113,7 +146,7 @@ export class SharedDepthBokeh extends BokehPass {
           vec3 bleed=.25*(texture2D(tColor,vUv+tap).rgb+texture2D(tColor,vUv-tap).rgb
             +texture2D(tColor,vUv+vec2(tap.x,-tap.y)).rgb
             +texture2D(tColor,vUv-vec2(tap.x,-tap.y)).rgb);
-          lit=mix(lit,bleed,.108*(.43+.57*smoothstep(.18,.45,lit.g))*archiveField);
+          lit=mix(lit,bleed,.045*(.43+.57*smoothstep(.18,.45,lit.g))*archiveField);
           // Corner reflection and its wider return follow the lens projection
           // of the moving slot. No mask or white wash behind the readout.
           vec2 d=(vUv-filament.xy)*vec2(aspect,1.);

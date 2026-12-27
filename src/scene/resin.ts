@@ -6,19 +6,19 @@ import {COLUMN_SPACING,ROW_SPACING} from './archive-loop'
 // light/dark bands beside the inlay. As the rack scrolls, their coverage
 // changes with the mip grid. Integrate the same frost footprint on a finer
 // level instead. A fixed oblique grid avoids repeating the rows of the rack.
-// Symmetric Gaussian weights at half-integer offsets (sigma = .65 mip texels).
+// A coarser bilinear footprint integrates the same area in nine reads.
 const rackTransmission = THREE.ShaderChunk.transmission_pars_fragment.replace(
   'return textureBicubic( transmissionSamplerMap, fragCoord.xy, lod );',
   `
-    const float weights[6] = float[6](.419, .748, 1., 1., .748, .419);
+    const float weights[3] = float[3](.6, 1., .6);
     const mat2 axes = mat2(.894427, .447214, -.447214, .894427);
-    const float norm = 2. * (weights[0] + weights[1] + weights[2]);
-    vec2 pitch = .35 * exp2(lod) / vec2(textureSize(transmissionSamplerMap, 0));
-    float sampleLod = max(0., lod - 1.75);
+    const float norm = weights[0] + weights[1] + weights[2];
+    vec2 pitch = .62 * exp2(lod) / vec2(textureSize(transmissionSamplerMap, 0));
+    float sampleLod = max(0., lod - .85);
     vec4 light = vec4(0.);
-    for (int y = 0; y < 6; ++y) {
-      for (int x = 0; x < 6; ++x) {
-        vec2 uv = fragCoord + pitch * (axes * (vec2(x, y) - 2.5));
+    for (int y = 0; y < 3; ++y) {
+      for (int x = 0; x < 3; ++x) {
+        vec2 uv = fragCoord + pitch * (axes * (vec2(x, y) - 1.));
         light += weights[x] * weights[y] *
           textureLod(transmissionSamplerMap, uv, sampleLod);
       }
@@ -205,10 +205,9 @@ export class ResinLight {
         overlap*=1.-smoothstep(range-.18,range+.18,t);
         return exp(-.68*(overlap.x+overlap.y)/max(.32,dz));
       }
-      // Unprinted stock tapers into the central diffusion layer. Use the
-      // same continuous footprint for the film and both pieces of glass.
+      // Unprinted stock tapers smoothly into the central diffusion layer.
       float clearMargin(){
-        return 1.-smoothstep(.068,.49,slabPosition.x+2.5);
+        return 1.-smoothstep(.02,.88,slabPosition.x+2.5);
       }
       float glassPath(float ior,out vec3 ray){
         vec3 radius=vec3(2.5,1.85,.168*sheetScale);
@@ -237,7 +236,7 @@ export class ResinLight {
       }
       // Irradiance inside the diffuser from the rear key and the finite
       // slot beneath the lifted panel. It is refracted by the outer glass.
-      vec3 incidentFlux(){
+      vec3 incidentFlux(float bounceGain){
         vec3 p=slabPosition;
         float r=max(.03,length(slabSlot));
         vec3 l=slabSlot/r;
@@ -282,7 +281,7 @@ export class ResinLight {
           +max(0.,slabSun.y)*farEnd)
           +resinSlot.w*(vec3(1.,.52,.172)*slot*(.006+.088*slotMask)
             +vec3(1.,.412,.148)*reach*(.25+1.28*jacket)/(.48+2.29*r*r)
-            +vec3(1.,.855,.805)*(bounce*5.64+returnLight*.22));
+            +vec3(1.,.855,.805)*(bounce*bounceGain+returnLight*.22));
       }
     `+shader.fragmentShader
   }
@@ -296,7 +295,7 @@ export class ResinLight {
       '#include <transmission_pars_fragment>',rackTransmission,
     )
     const inlay=surface==='Index_Inlay'
-    const nominal=inlay?'.02':surface==='Ivory_Edges'
+    const nominal=inlay&&!instanced?'mix(.12,.02,archiveQuality)':surface==='Ivory_Edges'
       ? (instanced?'.21':'mix(.21,.04,archiveQuality)')
       : (instanced?'.12':'mix(.12,.255,archiveQuality)')
     const transmission=THREE.ShaderChunk.transmission_fragment
@@ -305,6 +304,10 @@ export class ResinLight {
         #ifdef USE_CLEARCOAT
           material.clearcoat*=1.-.92*polish;
         #endif
+        // A narrow environment lobe otherwise reflects the full studio
+        // window across every clear sheet. Preserve direct and transmitted light.
+        vec3 studio=mix(vec3(1.-.36*glossyStock),vec3(.18,.31,.47),${theme});
+        totalSpecular-=reflectedLight.indirectSpecular*(1.-studio)*polish;
         totalSpecular*=1.-.63*polish;
         float margin=clearMargin();
         float thin=polish;
@@ -318,14 +321,14 @@ export class ResinLight {
         // Bound its mean path by the sheet gauge on all four edges.
         float ground=clamp(abs(slabNormal.y),0.,1.);
         float distanceToEdge=min(2.5-abs(slabPosition.x),min(3.7-slabPosition.y,slabPosition.y));
-        float coneEdge=1.-smoothstep(0.,.14,distanceToEdge);
-        path=mix(path,.385*sheetScale,.985*coneEdge);
+        float coneEdge=1.-smoothstep(0.,.28,distanceToEdge);
+        path=mix(path,.385*sheetScale,.82*coneEdge);
         float density=clamp(sqrt(thickness/${nominal}),.7,1.24);
         float fill=mix(.71,.46,margin)*density;
         material.thickness=mix(thickness,path*fill,thin);
         // Angular spread grows with optical travel. Reference the mean
         // path in a flat .133-unit sheet, independent of viewport size.
-        float spread=roughnessFactor*sqrt(max(.5,material.thickness/.103));
+        float spread=stockFrost*sqrt(max(.5,material.thickness/.103));
         float frost=mix(material.roughness,clamp(spread,mix(.35,.225,margin),.51),thin);`)
       // Geometry derivatives at a bevel can force a very coarse mip on one
       // half of the joint. Filter transmitted light using the stock finish.
@@ -335,72 +338,64 @@ export class ResinLight {
         vec3 extinction=mix(vec3(1.5,1.56,1.63),vec3(1.04,1.08,1.15),margin);
         vec3 unscattered=exp(-material.thickness*extinction*thin);
         vec3 absorption=mix(vec3(.25,1.43,3.62),vec3(.02,.59,1.63),margin);
-        float exposure=smoothstep(-.13,.43,slabPosition.y-max(blockers.x,blockers.z));
+        float exposure=smoothstep(-.34,.62,slabPosition.y-max(blockers.x,blockers.z));
         transmitted.rgb*=exp(-material.thickness*absorption*thin*(1.-.84*exposure));
         // Single scattering along the refracted path, including the
         // distance travelled by incoming light before it reaches that ray.
         vec3 radius=vec3(2.5,1.85,.168*sheetScale);
         vec3 sampleEntry=clamp(slabPosition-vec3(0.,1.85,.038*sheetScale),-radius,radius);
         vec3 scatter=scatterSlab(sampleEntry,ray,radius,slabSun,extinction,material.thickness);
-        vec3 energy=transmitted.rgb*unscattered+scatter*incidentFlux()*.74*thin;
-        // Light admitted at the uncovered lip travels down the sheet.
-        // Use actual clearance, so moving and returning cells share the tint.
+        vec3 flux=incidentFlux(5.64);
+        vec3 energy=transmitted.rgb*unscattered+scatter*flux*.74*thin;
+        // Light admitted at the uncovered lip travels smoothly down the sheet
+        // without creating a hard cutoff band along the upper edge.
         float below=clamp(3.7-slabPosition.y,0.,3.7);
         float clearance=slabPosition.y-max(blockers.x,blockers.z);
-        float uncovered=smoothstep(-.14,.25,clearance);
-        float lipFalloff=smoothstep(.008,.24,below);
-        energy+=thin*uncovered*resinColor*(.17+.27*lipFalloff+.108*margin);
+        float uncovered=smoothstep(-.36,.64,clearance);
+        float lipFalloff=smoothstep(.02,.56,below);
+        energy+=thin*uncovered*resinColor*(.11+.18*lipFalloff+.065*margin);
         float wallDepth=clamp((slabPosition.z/sheetScale+.13)/.336,0.,1.);
-        float wallReturn=1.+.043*sin(wallDepth*12.)-.05*wallDepth;
+        float wallReturn=1.-.045*wallDepth;
         float side=clamp(abs(slabNormal.x),0.,1.);
         vec3 rail=railExposure()*mix(1.,wallReturn,side);
         // The lip receives light from above. Below it, the facing leaf
         // progressively screens the sky. The short wall collects rail light.
-        float contact=smoothstep(.012,.25,below)*(1.-exposure);
-        float wallGain=smoothstep(.045,1.21,below);
-        energy+=vec3(.25,.233,.215)*side*wallGain*thin;
-        rail*=1.+.056*ground-.136*contact*(1.-side);
-        rail*=1.-.17*uncovered*(1.-lipFalloff)*(1.-ground);
+        float contact=smoothstep(.02,.46,below)*(1.-exposure);
+        float wallGain=smoothstep(.06,1.35,below);
+        energy+=vec3(.22,.205,.19)*side*wallGain*thin;
+        rail*=1.+.042*ground-.105*contact*(1.-side);
+        rail*=1.-.10*uncovered*(1.-lipFalloff)*(1.-ground);
+        // Smoked glass retains the view through the film. Cool the overhead
+        // source independently of the amber light reaching the open slot.
+        vec3 nightBeam=transmitted.rgb*unscattered*vec3(.55,.72,.86);
+        nightBeam+=scatter*flux*vec3(.067,.102,.142);
+        nightBeam+=uncovered*vec3(.024,.045,.068)*(.56+.44*lipFalloff);
+        nightBeam+=vec3(.011,.021,.034)*(side*wallGain+.38*ground);
+        energy=mix(energy,nightBeam,thin*${theme});
         transmitted.rgb=energy*mix(vec3(1.),rail,thin);
-        // Reflected softbox over each rail. Intersect the reflected view
-        // cone with the source plane and integrate its finite angular width.
+        // Keep the same grazing reflection across the entire top edge.
         if(ground>.01 && thin>0.){
           vec3 V=slabEye/max(.0001,length(slabEye)),N=slabNormal/max(.0001,length(slabNormal));
           vec3 R=reflect(-V,N);
-          // The light follows the slope of the neighbouring rows.
-          float roof=.5*(blockers.x+blockers.z);
-          float t=(min(roof,3.7)+.434-slabPosition.y)/max(R.y,.001);
-          float hit=slabPosition.x+R.x*t;
-          float cone=max(.014,material.roughness*material.roughness*abs(t)*.17);
-          // The folded index interrupts the grazing reflection. Its width
-          // is measured on the case, independent of the camera distance.
-          float tab=1.-smoothstep(.064,.123,abs(slabPosition.x+2.159));
-          float mask=tab*(.74+.26/(1.+4.*abs(hit+.86)));
-          mask*=smoothstep(.0,.18,R.y)*smoothstep(0.,.28,t);
-          float fresnel=.04+.96*pow(1.-clamp(dot(N,V),0.,1.),5.);
-          float reflected=fresnel*thin*smoothstep(.78,1.,ground);
-          // Dim the grazing reflection where the next file blocks the source.
           float shadow=sheetVisibility(slabPosition,R,3.);
           totalSpecular*=mix(1.,.52+.27*shadow,thin*ground);
-          totalSpecular+=resinColor*resinKey.w*(mask*reflected*.98);
-          // The slot below the raised file also reflects in the next
-          // lane. Integrate its width across Z and its finite reach in X.
-          float z=R.z*t-slabSlot.z+.39;
-          float slotCone=max(.145,cone*.81);
-          float slit=(atan((z+.064)/slotCone)-atan((z-.064)/slotCone))*.31831;
-          float extent=smoothstep(.6,1.64,slabSlot.x)*(1.-smoothstep(5.,6.1,slabSlot.x));
-          totalSpecular+=vec3(1.,.65,.29)*(slit*reflected*extent*resinSlot.w*26.);
         }
         totalDiffuse = mix(`)
     shader.fragmentShader=shader.fragmentShader.replace('#include <transmission_fragment>',transmission)
       .replace('#include <metalnessmap_fragment>',`
         #include <metalnessmap_fragment>
         #ifdef USE_TRANSMISSION
-        float polish=rackGlass*(1.-${theme})${inlay&&!instanced?'*(1.-archiveQuality)':''};
+        // The raised insert shares the smoked glass until extraction.
+        float polish=rackGlass${inlay&&!instanced?'*(1.-archiveQuality*(1.-rhineTheme))':''};
         float skin=mix(1.5,1.18,clearMargin());
         float crest=smoothstep(3.41,3.69,slabPosition.y);
-        roughnessFactor=mix(roughnessFactor,mix(roughnessFactor*skin,.5,crest),polish);
-        diffuseColor.rgb=mix(diffuseColor.rgb,vec3(.99,.98,.966),polish*.85);
+        float glossyStock=1.-smoothstep(.18,.28,roughnessFactor);
+        float stockFrost=mix(roughnessFactor,mix(roughnessFactor*skin,.5,crest),polish);
+        // Keep the selected refraction footprint. A sharp jump to .5
+        // roughness below the lip painted a dark stripe on polished glass.
+        float satin=mix(.31,.37,crest);
+        roughnessFactor=mix(stockFrost,satin,glossyStock*polish);
+        diffuseColor.rgb=mix(diffuseColor.rgb,mix(vec3(.99,.98,.966),vec3(.31,.45,.56),${theme}),polish*.85);
         #endif
       `)
   }
@@ -412,15 +407,28 @@ export class ResinLight {
     this.attach(shader,instanced)
     shader.fragmentShader=shader.fragmentShader.replace('#include <fog_fragment>',`
       #include <fog_fragment>
-      float film=rackGlass*(1.-${theme});
+      float film=rackGlass;
       float cosine=abs(slabEye.z)/max(length(slabEye),.0001);
       float thicknessOptical=mix(.259,.061,clearMargin())/max(.21,cosine);
       float transmittance=exp(-thicknessOptical)*film;
-      vec3 source=outgoingLight*vec3(.12,.086,.032)+incidentFlux()*vec3(.28,.207,.135);
+      // The shell already receives the slot reflection. Repeating its full
+      // gain on every film projects orange columns through the front row.
+      vec3 flux=incidentFlux(mix(5.64,.78,film*(1.-${theme})));
+      vec3 source=outgoingLight*vec3(.12,.086,.032)+flux*vec3(.28,.207,.135);
       float sky=smoothstep(-.31,.41,slabPosition.y-max(blockers.x,blockers.z));
       source+=resinKey.w*mix(resinColor,vec3(1.),.8)*sky*1.61;
+      vec3 smoke=vec3(.013,.025,.041)+flux*vec3(.047,.061,.076);
+      smoke+=vec3(.038,.071,.105)*resinKey.w*sky;
+      source=mix(source,smoke,${theme});
       source*=railExposure();
-      gl_FragColor=vec4(mix(gl_FragColor.rgb,source,film)*(1.-transmittance),1.-transmittance);
+      // Feather the inner Optical_Diffuser rectangle softly near its outer edges so
+      // frosted glass transmission never shows a hard rectangular cutoff band near the top lip.
+      float edgeX=smoothstep(0.,.44,2.40-abs(slabPosition.x));
+      float edgeTop=smoothstep(0.,.38,3.595-slabPosition.y);
+      float edgeBot=smoothstep(0.,.26,slabPosition.y-.125);
+      float edgeFeather=edgeX*edgeTop*edgeBot;
+      float alpha=(1.-transmittance)*mix(1.,edgeFeather,film);
+      gl_FragColor=vec4(mix(gl_FragColor.rgb,source,film)*alpha,alpha);
     `)
   }
 }

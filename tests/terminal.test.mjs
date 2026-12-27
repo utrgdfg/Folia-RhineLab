@@ -979,6 +979,23 @@ function coverFixture(){
   return {requests,atlas,frame,records}
 }
 
+test('队列不变时补上迟到的封面，复用原槽位且只请求一次',()=>{
+  const {requests,atlas,frame,records}=coverFixture()
+  records[0].track.coverUrl=''
+  frame(0,0,[0])
+  const tile=atlas.cache.get('0')
+  assert.equal(requests.length,0)
+  records[0].track.coverUrl='late-cover'
+  frame(240,0,[0,0])
+  frame(260,0,[0])
+  assert.deepEqual(requests.map(r=>r.url),['late-cover'])
+  requests[0].succeed()
+  frame(330,0,[0])
+  assert.equal(atlas.cache.get('0'),tile)
+  assert.ok(tile.coverUploaded)
+  atlas.clear()
+})
+
 test('快滑换列优先补当前列，超时和旧请求回调不能覆盖新图',()=>{
   const {requests,atlas,frame}=coverFixture()
   frame(0,0,[0,1,2,3,4,5,6,7,8,9,10,11])

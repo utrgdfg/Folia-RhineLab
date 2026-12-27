@@ -68,6 +68,57 @@ export function createAntialiasedComposer(
   return new EffectComposer(renderer, target);
 }
 
+const DITHER_GLSL = `
+  float rlNoise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  float rlTri = rlNoise * 2.0 - 1.0;
+  rlTri = sign(rlTri) * (1.0 - sqrt(1.0 - abs(rlTri)));
+  gl_FragColor.rgb = clamp(gl_FragColor.rgb + rlTri * (0.75 / 255.0), 0.0, 1.0);
+`;
+
+export function createSmaaPass() {
+  const smaa = new SMAAPass();
+  const internal = smaa as unknown as {
+    _materialEdges?: THREE.ShaderMaterial;
+    _materialWeights?: THREE.ShaderMaterial;
+    _materialBlend?: THREE.ShaderMaterial;
+  };
+  // Operate in sRGB space after OutputPass with ultra-sensitive edge detection
+  // so dark-theme bevels, fasteners and rings are detected instead of skipped.
+  if (internal._materialEdges) {
+    internal._materialEdges.defines = {
+      ...internal._materialEdges.defines,
+      SMAA_THRESHOLD: "0.04",
+    };
+    internal._materialEdges.needsUpdate = true;
+  }
+  if (internal._materialWeights) {
+    internal._materialWeights.defines = {
+      ...internal._materialWeights.defines,
+      SMAA_MAX_SEARCH_STEPS: "16",
+    };
+    internal._materialWeights.needsUpdate = true;
+  }
+  if (internal._materialBlend) {
+    internal._materialBlend.fragmentShader =
+      internal._materialBlend.fragmentShader.replace(
+        "gl_FragColor = SMAANeighborhoodBlendingPS( vUv, vOffset, tColor, tDiffuse );",
+        `gl_FragColor = SMAANeighborhoodBlendingPS( vUv, vOffset, tColor, tDiffuse );\n${DITHER_GLSL}`,
+      );
+    internal._materialBlend.needsUpdate = true;
+  }
+  return smaa;
+}
+
+export function createDitheredOutputPass() {
+  const pass = new OutputPass();
+  pass.material.fragmentShader = pass.material.fragmentShader.replace(
+    "#endif\n\n\t\t}",
+    `#endif\n${DITHER_GLSL}\n\t\t}`,
+  );
+  pass.material.needsUpdate = true;
+  return pass;
+}
+
 export function createFxaaPass() {
   return new ShaderPass(FXAAShader);
 }
@@ -127,8 +178,8 @@ export function createViewerPipeline(
   scene: THREE.Scene,
   camera: THREE.Camera,
 ) {
-  const composer = createAntialiasedComposer(renderer);
-  const smaa = new SMAAPass();
+  const composer = createAntialiasedComposer(renderer, 1, 1, true);
+  const smaa = createSmaaPass();
   const fxaa = createFxaaPass();
   fxaa.enabled = false;
   // Diffuse the light crossing multiple translucent edges in the loop.
@@ -160,9 +211,9 @@ export function createViewerPipeline(
   });
   diffusion.enabled=false;
   composer.addPass(new RenderPass(scene, camera));
-  composer.addPass(smaa);
   composer.addPass(diffusion);
-  composer.addPass(new OutputPass());
+  composer.addPass(createDitheredOutputPass());
+  composer.addPass(smaa);
   composer.addPass(fxaa);
   return { composer, smaa, fxaa, diffusion };
 }

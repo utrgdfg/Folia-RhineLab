@@ -24,7 +24,7 @@ export default function activate(folium) {
       const reused=standby
       standby=null
       clearTimeout(reused.idleTimer)
-      reused.host.style.background=prefs.dark?'#1b1e1a':'#e8e5e1'
+      reused.host.style.background=prefs.dark?'#0d151f':'#eeebe6'
       container.append(reused.host)
       if(!matchMedia('(prefers-reduced-motion: reduce)').matches)
         reused.host.animate([{opacity:0},{opacity:1}],{duration:180,easing:'ease-out'})
@@ -47,7 +47,8 @@ export default function activate(folium) {
     destroyStandby()
     const host = document.createElement('div')
     host.style.cssText='height:100%;width:100%;position:relative;overflow:hidden;'
-    host.style.background=prefs.dark?'#1b1e1a':'#e8e5e1'
+    // Let the native Folia surface show through until storage resolves the theme.
+    host.style.background='transparent'
     container.append(host)
     if(!matchMedia('(prefers-reduced-motion: reduce)').matches)
       host.animate([{opacity:0},{opacity:1}],{duration:260,easing:'ease-out'})

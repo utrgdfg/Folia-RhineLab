@@ -14,6 +14,46 @@
   opacity: 1;
   transition: none;
 }
+.study-plate {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.passage-rim {
+  position: absolute;
+  z-index: 31;
+  pointer-events: none;
+  color: var(--ink);
+}
+.passage-rim.aperture {
+  aspect-ratio: 1;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px color-mix(in srgb,currentColor 32%,transparent);
+}
+.passage-rim.aperture::before,.passage-rim.aperture::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+  inset: -7px;
+  border: 1px solid currentColor;
+  opacity: .26;
+}
+.passage-rim.aperture::after {
+  inset: -8px;
+  border: 3px solid var(--accent);
+  clip-path: polygon(0 42%,100% 42%,100% 58%,0 58%);
+  opacity: .8;
+}
+.passage-rim.blade {
+  top: 0;
+  height: 100%;
+  width: clamp(12px,1.5vw,34px);
+  transform-origin: left center;
+  border-left: 1px solid currentColor;
+  background: linear-gradient(90deg,currentColor,transparent 55%,transparent 84%,currentColor 85%,transparent 91%);
+}
 .viewer-canvas {
   position: absolute;
   inset: 0;
@@ -23,7 +63,7 @@
   width: 100%;
   height: 100%;
   touch-action: none;
-  outline-offset: -8px;
+  outline: none;
 }
 .viewer-header {
   position: absolute;

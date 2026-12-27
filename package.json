@@ -1,6 +1,11 @@
 {
-  "name": "folia-rhinelab", "private": true, "version": "0.5.19", "license": "Apache-2.0",
-  "scripts":{"build":"node build.cjs","test":"node --test tests/*.test.mjs src/*.test.mjs"},
+  "name": "folia-rhinelab", "private": true, "version": "0.5.20", "license": "Apache-2.0",
+  "scripts":{
+    "build":"node build.cjs",
+    "sync:mod":"node build.cjs --sync-mod",
+    "check:mod":"node build.cjs --check-mod",
+    "test":"node --test tests/*.test.mjs src/*.test.mjs"
+  },
   "dependencies":{"three":"0.183.2"},
   "devDependencies":{"esbuild":"0.25.12","fflate":"0.8.2"}
 }
