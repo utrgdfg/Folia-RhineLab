@@ -1,114 +1,236 @@
 import * as THREE from "three";
 
-// Measured directly from assets/archive-cassette.glb internal optical rings.
-const MAIN_CENTER = { x: -0.425, y: 1.8 };
-const SUB_CENTER = { x: 1.125, y: 2.455 };
-
-// The two rotors are hollow. Each is a turned shell around a clear aperture,
-// with two independent amber tracks and a belt riding on the polished shoulder.
-const tau = 2*Math.PI;
-function turned(inner:number, outer:number, z:number, depth:number, start=0, sweep=tau) {
-  const d=Math.min((outer-inner)*.28,depth*.24);
-  const profile=[
-    [inner,z+d],[inner,z+depth-d],[inner+d,z+depth],
-    [outer-d,z+depth],[outer,z+depth-d],[outer,z+d],[outer-d,z],[inner+d,z],[inner,z+d]
-  ].map(([r,h])=>new THREE.Vector2(r,h));
-  return new THREE.LatheGeometry(profile.reverse(),Math.max(24,Math.ceil(sweep*48)),start,sweep).rotateX(Math.PI/2);
+// Realtime adaptation of RhineLabFilm's acetate and leader studies.
+// © 2026 LBEILC, MIT. Drafting coordinates, Y down.
+// The cassette compresses the stack in Z. The exposed table opens it to 1:1.
+const pitch=.0025, depth=pitch/2, tau=Math.PI*2;
+const point=(x:number,y:number,h:number)=>new THREE.Vector3(
+  -.425+(x+6.64)*pitch,1.8-(y-22.96)*pitch,(h-70)*depth);
+type Rail=[number,number,number][];
+type Section=[number,number][];
+function section(profile:Section,start=0,end=360){
+  const sweep=(end-start)*Math.PI/180;
+  const pts=profile.map(([r,h])=>new THREE.Vector2(r*pitch,(h-70)*depth));
+  return new THREE.LatheGeometry(pts,Math.max(12,Math.ceil(sweep*36)),Math.PI/2+start*Math.PI/180,sweep)
+    .rotateX(Math.PI/2);
 }
 
-// Thin smoke glass is blended into the opaque pass so the *outer* refractor
-// sees it. WebGL transmission cannot recursively refract another transmission.
-function opticalGlass(opacity:number, ribbon=false, travel={value:0}) {
-  const mat=new THREE.MeshPhysicalMaterial({
-    color:"#777076", roughness:.23, metalness:.16, clearcoat:.7, clearcoatRoughness:.18,
+function mesh(parent:THREE.Group,geometry:THREE.BufferGeometry,material:THREE.Material,order=0){
+  const item=new THREE.Mesh(geometry,material);
+  item.renderOrder=order;
+  item.userData.excludeFromAO=order>0;
+  parent.add(item);
+  return item;
+}
+
+function bearing(parent:THREE.Group,small=false){
+  const seat=new THREE.Group();
+  seat.position.copy(small ? point(615,-196.4,70) : point(-6.64,22.96,70));
+  if(small)seat.rotation.set(-.035,.005,0);
+  parent.add(seat);
+  return seat;
+}
+
+// The opaque capture also feeds the outer case's transmission pass. Blend
+// these individual optical surfaces in draw order without writing depth.
+function laminate(dark:{value:number},density:number,kind:"roof"|"liner"|"leader"|"throat"){
+  return new THREE.ShaderMaterial({
+    uniforms:{night:dark,density:{value:density},roof:{value:Number(kind==="roof")},
+      throat:{value:Number(kind==="throat")},leader:{value:Number(kind==="leader")}},
     blending:THREE.CustomBlending,blendSrc:THREE.SrcAlphaFactor,blendDst:THREE.OneMinusSrcAlphaFactor,
     blendSrcAlpha:THREE.OneFactor,blendDstAlpha:THREE.OneMinusSrcAlphaFactor,
-    depthWrite:false,opacity,side:THREE.DoubleSide,
+    depthWrite:false,side:THREE.DoubleSide,
+    vertexShader:`
+      varying vec3 eye,n,local;
+      varying vec2 st;
+      void main(){
+        local=position; st=uv;
+        vec3 axis=normal;
+        #ifdef USE_INSTANCING
+          local=(instanceMatrix*vec4(local,1.)).xyz;
+          axis=mat3(instanceMatrix)*axis;
+        #endif
+        n=normalMatrix*axis;
+        vec4 p=modelViewMatrix*vec4(local,1.);
+        eye=-p.xyz;
+        gl_Position=projectionMatrix*p;
+      }`,
+    fragmentShader:`
+      varying vec3 eye,n,local;
+      varying vec2 st;
+      uniform float night,density,roof,leader,throat;
+      void main(){
+        vec3 N=normalize(n),V=normalize(eye);
+        float incidence=abs(dot(N,V));
+        float grazing=1.-smoothstep(.44,.98,incidence);
+        float path=1./max(.23,incidence);
+        float densityAtAngle=density*(1.+roof*grazing*.85);
+        float coverage=1.-exp(-densityAtAngle*path);
+        vec3 r=reflect(-V,N);
+        float sky=pow(max(0.,1.-abs(r.x*.77+r.y*.64+.15)),6.);
+        float lamp=pow(max(0.,1.-abs(r.x-.29*r.y-.38)),15.);
+        float a=atan(local.y,local.x);
+        float radius=length(local.xy);
+        float radial=radius>.58?(radius-.59)/.32:(radius-.34)/.23;
+        float edge=1.-smoothstep(.01,.21,min(radial,1.-radial));
+        float feather=roof*edge;
+        float stock=.5+.5*sin(4.*a+.7)*cos(7.*a-.36);
+        float glint=(.09*sky+.15*lamp)*(1.-.4*roof);
+        vec3 ink=mix(vec3(.081,.078,.085),vec3(.028,.059,.089),night);
+        vec3 silver=mix(vec3(.61,.58,.55),vec3(.25,.42,.55),night);
+        vec3 color=mix(ink,silver,glint+.07*stock+.025*feather);
+        if(throat>.5){
+          float z=clamp((local.z+.131)/.124,0.,1.);
+          float lip=exp(-abs(z-.36)*12.);
+          color=mix(ink,silver,.03+.49*lip+.16*sky);
+          coverage*=.21+.79*smoothstep(.15,.45,density);
+        }
+        color*=1.-.17*grazing;
+        if(roof>.5){
+          // Compression seams and the narrow diffusion zone under the bevel.
+          float lap=smoothstep(.08,.33,radial)*(1.-smoothstep(.67,.96,radial));
+          float tooling=min(min(abs(a-1.64),abs(a-1.91)),min(abs(a+1.96),abs(a+.86)));
+          float seam=1.-smoothstep(.003,.009+fwidth(a),tooling);
+          color+=silver*(.043*lap+.054*sky+.026*stock+.035*pow(.5+.5*cos(6.*a+.53),5.));
+          if(radius<.58)color*=mix(vec3(1.05,.95,.91),vec3(1.),night);
+          // Resolve a narrow bevel over its projected pixel footprint.
+          vec2 shoulders=radius>.58?vec2(.616,.868):vec2(.369,.563);
+          float dist=min(abs(radius-shoulders.x),abs(radius-shoulders.y));
+          float footprint=max(.0015,fwidth(radius));
+          float lip=exp(-dist/(.002+.43*footprint))*.004/(.003+footprint);
+          color+=silver*(lip*.36+.055*exp(-dist*44.));
+          coverage+=seam*step(.58,radius)*.13+.06*(1.-lap);
+        }
+        coverage+=feather*.13;
+        #ifdef USE_INSTANCING
+          color*=.52;
+        #endif
+        if(leader>.5){
+          float margin=abs(2.*st.y-1.);
+          coverage+=.18*pow(margin,5.);
+          color+=silver*.023*(1.-margin);
+          coverage*=smoothstep(0.,.12,st.x)*(1.-smoothstep(.76,1.,st.x));
+        }
+        gl_FragColor=vec4(color,min(.91,coverage));
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`
   });
-  mat.onBeforeCompile=shader=>{
-    if(ribbon){
-      shader.uniforms.filmTravel=travel;
-      shader.vertexShader="varying vec2 belt;\n"+shader.vertexShader.replace(
-        "#include <begin_vertex>","#include <begin_vertex>\nbelt=uv;");
-      shader.fragmentShader="varying vec2 belt; uniform float filmTravel;\n"+shader.fragmentShader.replace("#include <opaque_fragment>",`
-        float beltDepth=belt.y;
-        float catchLight=pow(.5+.5*cos(25.13274*belt.x-filmTravel),14.);
-        float highlight = smoothstep(.54,.91,beltDepth);
-        float edge = pow(abs(2.*beltDepth-1.),4.);
-        vec3 tint = mix(vec3(.095,.074,.068),vec3(.57,.54,.51),highlight);
-        tint += vec3(.49,.41,.29)*catchLight;
-        gl_FragColor = vec4(mix(tint,outgoingLight,.18),opacity+.18*edge);
-      `);
-      return;
+}
+
+const rail=(points:Rail)=>new THREE.CatmullRomCurve3(points.map(([x,y,h])=>point(x,y,h)));
+// A closed cable with two common external tangents. The two arcs are in
+// their own bearing planes, so even the low run meets the tilted follower.
+function cable(main:THREE.Group,sub:THREE.Group){
+  const r=359*pitch,s=224*pitch;
+  const seat=(o:THREE.Group,radius:number,h:number,a:number)=>
+    new THREE.Vector3(radius*Math.cos(a),radius*Math.sin(a),(h-70)*depth)
+      .applyQuaternion(o.quaternion).add(o.position);
+  const gap=sub.position.clone().sub(main.position);
+  const heading=Math.atan2(gap.y,gap.x);
+  const offset=Math.acos((r-s)/gap.length());
+  const lower=heading-offset,upper=heading+offset;
+  const path:THREE.Vector3[]=[];
+  const arc=(o:THREE.Group,radius:number,start:number,end:number,from:number,to:number)=>{
+    for(let j=0;j<=80;j++){
+      const f=j/80;
+      const p=seat(o,radius,THREE.MathUtils.lerp(from,to,THREE.MathUtils.smoothstep(f,0,1)),
+        THREE.MathUtils.lerp(start,end,f));
+      path.push(p);
     }
-    shader.vertexShader="varying vec2 rotorXY;\n"+shader.vertexShader.replace(
-      "#include <begin_vertex>", "#include <begin_vertex>\nrotorXY=position.xy;");
-    shader.fragmentShader="varying vec2 rotorXY;\n"+shader.fragmentShader.replace("#include <opaque_fragment>",`
-      float rim = pow(1.0 - clamp(abs(dot(normal,normalize(vViewPosition))),0.0,1.0),2.0);
-      float radius=length(rotorXY);
-      vec2 edge=vec2(radius-.593,.927-radius);
-      if(radius < .575)edge=vec2(radius-.305,.555-radius);
-      float d=min(edge.x,edge.y);
-      float shoulder=exp(-abs(d-.012)*41.);
-      float polish=exp(-abs(d-.049)*67.);
-      vec2 unitXY=rotorXY/max(.0001,radius);
-      float band=dot(unitXY,vec2(.87,.49));
-      float gloss=pow(max(0.,1.-abs(.26+band)),4.);
-      float grain=.012*sin(175.*radius+band);
-      float density=smoothstep(.095,.185,opacity);
-      float line=exp(-abs(band-.49)*33.);
-      float sheen=(.25+.36*gloss-.19*shoulder+grain);
-      vec3 spec=vec3(.34,.32,.30)*line+vec3(.12)*pow(max(0.,1.-abs(band+.64)),8.);
-      outgoingLight+=spec;
-      outgoingLight = mix(outgoingLight, outgoingLight*sheen+vec3(.073*polish+.07*gloss+.011),density);
-      gl_FragColor=vec4(outgoingLight,min(.84,opacity+rim*.26+density*(shoulder*.26-.075*gloss+.105*exp(-max(0.,d)*16.))));
-    `);
   };
-  mat.customProgramCacheKey=()=>ribbon?"rl-film-1":"rl-optical-laminate-2";
-  return mat;
+  arc(main,r,upper,lower+tau,128,48);
+  arc(sub,s,lower,upper,59,59);
+  // Piecewise linear spans do not bow past a tangent between distant points.
+  const curve=new THREE.CurvePath<THREE.Vector3>();
+  path.forEach((p,i)=>curve.add(new THREE.LineCurve3(p,path[(i+1)%path.length])));
+  return new THREE.TubeGeometry(curve,384,.00245,6,true);
 }
 
-function rotor(x:number,y:number,geometry:THREE.BufferGeometry,material:THREE.Material,order=0) {
-  const mesh=new THREE.Mesh(geometry,material);
-  mesh.position.set(x,y,0);
-  mesh.renderOrder=order;
-  mesh.userData.assemblyPart="optical-core";
-  mesh.userData.excludeFromAO=order>0;
-  return mesh;
-}
-
-// A continuous ribbon follows both capstans at two different depths.
-// The two free runs bow towards each other without intersecting either spindle.
-function filmGuide(glass:THREE.Material, rim:THREE.Material) {
-  const group=new THREE.Group();
-  const a=MAIN_CENTER;
-  const points=[
-    [a.x-.14,a.y+.923,.05],[.29,2.857,.04],[.83,2.94,.038],
-    [1.29,2.982,.039],[1.65,2.64,.036],[1.623,2.208,.036],
-    [1.35,1.97,.04],[.81,1.61,.045],[.475,1.185,.056],
-    [-.014,.934,.064],[-.57,.888,.054]
-  ].map(p=>new THREE.Vector3(...p));
-  const curve=new THREE.CatmullRomCurve3(points);
+// Two separate in-plane rails form a crowned S, not a strip standing on edge.
+function leader(parent:THREE.Group,outside:Rail,inside:Rail,stock:THREE.Material,edge:THREE.Material|null,order:number){
+  const a=rail(outside),b=rail(inside),steps=96;
   const vertices:number[]=[],uv:number[]=[],indices:number[]=[];
-  for(let i=0;i<=108;i++){
-    const p=curve.getPointAt(i/108);
-    vertices.push(p.x,p.y,p.z-.05,p.x,p.y,p.z+.05);
-    uv.push(i/108,0,i/108,1);
-    const k=i*2;
-    if(i)indices.push(k-2,k-1,k,k-1,k+1,k);
+  for(let i=0;i<=steps;i++){
+    const t=i/steps;
+    const p=a.getPointAt(t),q=b.getPointAt(t);
+    vertices.push(...p.toArray(),...q.toArray(),q.x,q.y,q.z-.008,p.x,p.y,p.z-.008);
+    uv.push(t,0,t,1,t,1,t,0);
+    if(i)for(const j of [0,1,3]){
+      const k=4*(i-1),u=k+j,v=k+(j+1)%4;
+      indices.push(u,v,u+4,v,v+4,u+4);
+    }
   }
-  const film=new THREE.BufferGeometry();
-  film.setAttribute("position",new THREE.Float32BufferAttribute(vertices,3));
-  film.setAttribute("uv",new THREE.Float32BufferAttribute(uv,2));
-  film.setIndex(indices);
-  film.computeVertexNormals();
-  group.add(rotor(0,0,film,glass,8));
-  for(const offset of [-.05,.05]){
-    const edge=rotor(0,0,new THREE.TubeGeometry(curve,108,.0038,5,false),rim,9);
-    edge.position.z=offset;
-    group.add(edge);
+  const g=new THREE.BufferGeometry();
+  g.setAttribute("position",new THREE.Float32BufferAttribute(vertices,3));
+  g.setAttribute("uv",new THREE.Float32BufferAttribute(uv,2));
+  g.setIndex(indices);
+  g.computeVertexNormals();
+  mesh(parent,g,stock,order);
+  if(edge)for(const curve of [a,b]){
+    const rail=new THREE.TubeGeometry(curve,steps,.002,6,false);
+    // The polished lip feathers into the bobbin instead of ending in a hard cut.
+    const pos=rail.attributes.position;
+    for(let i=0;i<=steps;i++){
+      const t=i/steps,c=curve.getPointAt(t);
+      const width=THREE.MathUtils.smoothstep(t,0,.08)*(1-THREE.MathUtils.smoothstep(t,.85,1));
+      for(let k=i*7;k<i*7+7;k++)pos.setXYZ(k,c.x+(pos.getX(k)-c.x)*width,
+        c.y+(pos.getY(k)-c.y)*width,c.z+(pos.getZ(k)-c.z)*width);
+    }
+    mesh(parent,rail,edge,order+1);
   }
-  return group;
+}
+
+// Both arcs meet with a horizontal tangent at the shoulder. Ease the height
+// change across the whole bend so the highlight follows the silhouette.
+function supply(){
+  const bend=new THREE.CurvePath<THREE.Vector3>();
+  const join=point(3,406,72);
+  bend.add(new THREE.CubicBezierCurve3(point(-219,313,136),point(-158,371,112),point(-86,406,72),join));
+  bend.add(new THREE.CubicBezierCurve3(join,point(207,406,72),point(398,238,68),point(347,3,73)));
+  const path=bend.getSpacedPoints(112);
+  const vertices:number[]=[],indices:number[]=[];
+  const center=point(-6.64,22.96,70);
+  for(const [i,p] of path.entries()){
+    const inner=p.clone().addScaledVector(p.clone().sub(center).setZ(0).normalize(),-.042);
+    vertices.push(...p.toArray(),...inner.toArray(),inner.x,inner.y,p.z-.02,p.x,p.y,p.z-.02);
+    if(i)for(let j=0;j<4;j++){
+      const u=4*i+j,v=4*i+(j+1)%4;
+      indices.push(u-4,v-4,u,v-4,v,u);
+    }
+  }
+  const g=new THREE.BufferGeometry();
+  g.setAttribute("position",new THREE.Float32BufferAttribute(vertices,3));
+  g.setIndex(indices);
+  g.computeVertexNormals();
+  return g;
+}
+
+
+// Only the cut sectors have flutes. The plain shoulder continues over them.
+function flutes(material:THREE.Material){
+  const angles=Array.from({length:214},(_,i)=>i*tau/214)
+    .filter((_,i)=>i<=16||(i>=66&&i<=81)||(i>=138&&i<=153)||i>=176);
+  const g=new THREE.BoxGeometry(6*pitch,6*pitch,58*depth);
+  const teeth=new THREE.InstancedMesh(g,material,angles.length);
+  const mark=new THREE.Object3D();
+  angles.forEach((a,i)=>{
+    mark.position.set(360*pitch*Math.cos(a),360*pitch*Math.sin(a),26*depth);
+    mark.rotation.z=a;
+    mark.updateMatrix();
+    teeth.setMatrixAt(i,mark.matrix);
+  });
+  return teeth;
+}
+
+function routing(parent:THREE.Group,film:THREE.Material,matte:THREE.Material,rail:THREE.Material){
+  leader(parent,[[329,163,101],[392,143,103],[444,99,103],[480,45,102],[495,-13,101],[489,-82,99],[466,-150,97]],
+    [[345,105,104],[390,76,104],[422,35,101],[436,-16,94],[427,-84,88],[411,-148,92]],matte,null,3);
+  leader(parent,[[84,356,149],[145,362,139],[211,354,134],[278,332,130],[347,295,126],[414,242,123],
+    [466,175,119],[497,93,116],[501,16,114],[489,-55,112],[473,-124,109],[468,-196,104],[471,-224,101]],
+    [[200,297,149],[249,283,140],[312,252,131],[370,208,124],[416,149,120],[441,84,117],[444,15,116],
+    [432,-53,113],[416,-119,110],[403,-194,103],[404,-224,99]],film,rail,10);
+
 }
 
 export interface MechanismState {
@@ -127,31 +249,24 @@ export interface MechanismState {
 export class CassetteMechanism {
   readonly root=new THREE.Group();
   readonly lenses=new THREE.Group();
-  private mainGear:THREE.Mesh;
-  private innerGear:THREE.Mesh;
-  private opticalRing:THREE.Mesh;
-  private tickRing=new THREE.Group();
-  private subGear:THREE.Mesh;
-  private subRing:THREE.Mesh;
-  private lightPrimary=new THREE.Color("#766d6a");
-  private darkPrimary=new THREE.Color("#7594aa");
-  private lightSecondary=new THREE.Color("#9a9291");
-  private darkSecondary=new THREE.Color("#89acbf");
-  private matPrimary=new THREE.MeshStandardMaterial({metalness:.52,roughness:.3});
-  private matSecondary=new THREE.MeshStandardMaterial({metalness:.36,roughness:.26});
-  private matTick=new THREE.MeshBasicMaterial();
-  private matAccent=new THREE.MeshStandardMaterial({color:"#bc571a",emissive:"#b65116",metalness:.3,roughness:.25});
-  private matPinion=this.matPrimary.clone();
-  private glass=opticalGlass(.19);
-  private travel={value:0};
-  private bridge=opticalGlass(.36,true,this.travel);
-  private probes:THREE.Mesh[]=[];
-  private glassOpacity=.17;
-  private phaseAtLift=0;
-  private scanAtLift=0;
-  private awake=false;
-  private mainPose=0;
-  private innerPose=0;
+  private dark={value:0};
+  private drive=new THREE.Group();
+  private idler=new THREE.Group();
+  private track:THREE.Mesh;
+  private matAccent=new THREE.MeshStandardMaterial({
+    color:"#bd5c1a",emissive:"#b65116",metalness:.18,roughness:.56,side:THREE.DoubleSide
+  });
+  private matPinion=this.matAccent.clone();
+  private rim=new THREE.MeshBasicMaterial({
+    side:THREE.DoubleSide,depthWrite:false,blending:THREE.CustomBlending,
+    blendSrc:THREE.SrcAlphaFactor,blendDst:THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha:THREE.OneFactor,blendDstAlpha:THREE.OneMinusSrcAlphaFactor
+  });
+  private wire=this.rim.clone();
+  private roof=laminate(this.dark,.12,"roof");
+  private throat=laminate(this.dark,.32,"throat");
+  private body=laminate(this.dark,.16,"liner");
+  private film=laminate(this.dark,.18,"leader");
   private speed=0;
   private bassFloor=0;
   private impact=0;
@@ -165,93 +280,72 @@ export class CassetteMechanism {
     this.root.name="cassette-mechanism";
     Object.assign(this.root.userData,{assemblyPart:"optical-core",mechanismRoot:true,keepColor:true});
     this.lenses.userData.assemblyPart="optical-lenses";
-    const main=(g:THREE.BufferGeometry,m:THREE.Material,o=0)=>rotor(MAIN_CENTER.x,MAIN_CENTER.y,g,m,o);
-    const sub=(g:THREE.BufferGeometry,m:THREE.Material,o=0)=>rotor(SUB_CENTER.x,SUB_CENTER.y,g,m,o);
-    const silver=new THREE.MeshStandardMaterial({color:"#d6d2cf",roughness:.22,metalness:.58});
-    const highlight=new THREE.MeshBasicMaterial({color:"#f2ede8"});
-    this.mainGear=main(turned(.858,.961,-.018,.043,.78,2.13),this.matAccent);
-    this.innerGear=main(turned(.535,.561,.018,.083,.04,4.86),this.matPrimary);
-    this.opticalRing=main(turned(.516,.552,.019,.086,.16,2.37),this.matAccent);
-    this.subGear=sub(turned(.448,.518,-.012,.052,1.23,5.16),this.matPinion);
-    this.subRing=sub(turned(.215,.303,.028,.056),this.matAccent);
-    this.tickRing.position.set(MAIN_CENTER.x,MAIN_CENTER.y,.122);
-    const ticks=new THREE.InstancedMesh(new THREE.BoxGeometry(.004,.036,.005),this.matTick,36);
-    const mark=new THREE.Object3D();
-    for(let i=0;i<36;i++){
-      const a=i*.015+.38;
-      mark.position.set(-.85*Math.sin(a),.85*Math.cos(a),0);
-      mark.rotation.z=a;mark.scale.y=i%6===0?1:.48;mark.updateMatrix();
-      ticks.setMatrixAt(i,mark.matrix);
+    const liner=this.body,smoke=laminate(this.dark,.26,"liner");
+    const main=bearing(this.root),sub=bearing(this.root,true);
+    const crown=bearing(this.lenses),cap=bearing(this.lenses,true);
+    main.add(this.drive);
+    sub.add(this.idler);
+    // Drive shoe, stepped flange and cut rim. The annular bore stays open.
+    mesh(main,section([[209,36],[223,10],[235,3],[338,3],[361,16],[361,55],[355,67]]),liner,1);
+    for(const [a,b] of [[5,98],[111,179],[185,232],[237,283],[305,357]]){
+      mesh(main,section([[351,16],[370,18],[370,44],[365,68],[357,76]],a,b),smoke,2);
     }
-    this.tickRing.add(ticks);
-    this.root.add(this.mainGear,this.innerGear,this.tickRing,this.opticalRing,
-      main(turned(.918,.94,.016,.05,.24,5.94),this.matSecondary),
-      main(turned(.539,.591,-.01,.062),silver),this.subGear,this.subRing,
-      sub(turned(.309,.347,.01,.055),this.matPrimary),
-      sub(turned(.47,.50,.038,.027),this.matSecondary),
-      sub(turned(.199,.21,.023,.052),silver));
-    // Multiple bevels, cut shoulders and two stepped lenses catch light at different angles.
-    this.lenses.add(
-      main(turned(.598,.927,.013,.119),this.glass,5),
-      main(turned(.63,.897,.125,.024,.12,5.96),this.glass,6),
-      main(turned(.6,.613,.116,.02),silver),
-      main(turned(.903,.909,.13,.008,.32,4.93),highlight),
-      main(turned(.685,.69,.139,.013,.33,5.73),silver),
-      sub(turned(.307,.557,.01,.124),this.glass,5),
-      sub(turned(.362,.507,.129,.021),this.glass,6),
-      sub(turned(.526,.537,.116,.015),silver),
-      sub(turned(.343,.35,.13,.018),highlight),
-      filmGuide(this.bridge,silver));
-    for(const [x,y] of [[-1.65,2.25],[-1.78,1.58],[-1.52,1.46]]){
-      const post=rotor(x,y,new THREE.CylinderGeometry(.012,.018,.167,10).rotateX(Math.PI/2),this.matPrimary);
-      post.userData.probe=true;
-      post.position.z=.061;
-      const guide=rotor(x,y,new THREE.ConeGeometry(.061,.178,4),this.matSecondary);
-      guide.rotation.set(.23,0,1.91);
-      guide.userData.probe=true;
-      guide.position.z=.129;
-      this.probes.push(post,guide);
-      this.root.add(post,guide);
+    mesh(this.drive,section([[207,10],[207,117],[221,128],[228,118],[228,21],[218,8]]),smoke,2);
+    const slots=flutes(smoke);
+    slots.userData.excludeFromAO=true;
+    slots.renderOrder=2;
+    this.drive.add(slots);
+    mesh(main,section([[222,70],[234,51],[333,50],[353,58],[353,102],[346,117],[331,120]]),liner,3);
+    mesh(main,section([[355,64],[364,69],[364,130],[359,136]]),liner,3);
+    mesh(crown,section([[222,94],[221,128],[246,141],[334,136],[355,126],[356,104],[351,98],[239,92]]),liner,4);
+    mesh(crown,section([[364,131],[357,139],[344,149],[246,157],[241,153],[234,131],[228,118]]),this.roof,5);
+    this.track=mesh(main,section([[207,109],[204,112],[204,127],[206,130],[209,132],[217,131],[220,128],[220,111],[207,109]],109,222),this.matAccent);
+    mesh(main,section([[203,41],[203,105],[206,110],[219,110],[223,104]]),liner,3);
+    mesh(main,section([[214,40],[215,41],[216,40]]),this.wire,2);
+    mesh(main,section([[208,110],[208,123],[219,130],[221,127]]),liner,4);
+    mesh(this.root,supply(),this.matAccent);
+    // Low follower with two windings under a clear collar and an offset hub.
+    mesh(sub,section([[134,63],[141,62],[168,58],[183,53],[190,38],[197,32],[206,35],[213,54],[218,66]]),smoke,2);
+    mesh(sub,section([[96,4],[132,5],[210,6],[218,16],[218,66],[212,73]]),smoke,2);
+    mesh(sub,section([[221,9],[224,17],[225,32],[224,62],[226,81],[228,93]]),liner,4);
+    mesh(sub,section([[196,8],[212,13],[215,17],[216,25],[208,37],[211,41],[212,57],[217,66]]),smoke,3);
+    mesh(sub,section([[73,-35],[80,-21],[92,-7],[97,8],[101,25],[106,46],[112,63]]),this.throat,3);
+    mesh(sub,section([[74,-35],[76,-33],[78,-32]]),this.wire,4);
+    for(const h of [20,39]){
+      mesh(sub,section([[214,h],[215,h+1],[215,h+10],[214,h+11]]),this.matAccent);
     }
+    this.idler.position.set(10*pitch,5*pitch,-3.5*depth);
+    this.idler.scale.x=.962;
+    mesh(this.idler,section([[100,65],[98,67],[98,71],[100,73],[103,74],[125,74],[129,73],[131,71],[131,67],[129,65],[100,65]]),this.matPinion);
+    mesh(this.idler,section([[134,20],[136,71],[157,87],[184,83],[199,69],[201,15]]),smoke,3);
+    mesh(cap,section([[227,66],[229,93],[208,95],[147,101],[136,90],[137,71]]),this.roof,5);
+    routing(this.lenses,this.film,liner,this.rim);
+    mesh(this.root,cable(main,sub),this.wire,2);
+
     this.root.add(this.lenses);
+    this.resetShot();
   }
 
-  private turnOffsets?:[number,number];
+  syncDrive(other:CassetteMechanism){
+    this.phase=other.phase;
+    this.scanPhase=other.scanPhase;
+    this.speed=other.speed;
+    this.bassFloor=other.bassFloor;
+    this.impact=other.impact;
+    this.shimmer=other.shimmer;
+  }
+
   resetShot(){
-    this.awake=false;
-    this.turnOffsets=undefined;
+    this.setExposure(0,0);
   }
 
-  setExposure(close:number,tilt:number) {
-    // Face-on light crosses a short optical path. At low angles the smoke
-    // builds up and highlights separate the front and back shoulders.
-    this.glass.opacity=this.glassOpacity + close*(.19-this.glassOpacity)+.208*tilt;
-    this.mainGear.rotation.z=this.mainPose;
-    this.opticalRing.rotation.z=this.innerPose;
-    if(close>0){
-      const p=(this.phase-this.phaseAtLift)*.118;
-      const target=4.55-.19*Math.sin(p);
-      const arc=3.55-.38*Math.sin(p+(this.scanPhase-this.scanAtLift)*.041);
-      // Lock the winding for each blend. Re-evaluating the shortest arc
-      // every frame makes a running rotor jump when it crosses half a turn.
-      const tau=2*Math.PI;
-      this.turnOffsets??=[Math.round((this.mainPose-target)/tau),Math.round((this.innerPose-arc)/tau)];
-      this.mainGear.rotation.z+=close*(target+tau*this.turnOffsets[0]-this.mainPose);
-      this.opticalRing.rotation.z+=close*(arc+tau*this.turnOffsets[1]-this.innerPose);
-      if(close===1)this.turnOffsets=undefined;
-    }
-  }
-
-  extendProbes(amount:number) {
-    for(let i=0;i<this.probes.length;i+=2){
-      const head=this.probes[i+1],shaft=this.probes[i];
-      const stroke=THREE.MathUtils.smootherstep(amount,i*.051,.79+i*.051);
-      shaft.scale.z=1+1.74*stroke;
-      shaft.position.z=.061+.145*stroke;
-      head.position.z=.129+.288*stroke;
-      head.scale.setScalar(1-.52*stroke);
-      head.rotation.set(.23+(Math.PI/2-.23)*stroke,0,1.91*(1-stroke));
-    }
+  setExposure(close:number,tilt:number){
+    this.body.uniforms.density.value=.13-.049*close+.166*tilt;
+    this.throat.uniforms.density.value=.23-.08*close+1.21*tilt;
+    this.roof.uniforms.density.value=.225-.064*close+.24*tilt;
+    this.film.uniforms.density.value=.22-.12*close+1.01*tilt;
+    this.rim.opacity=.25+.08*tilt;
+    this.wire.opacity=.24+.045*tilt;
   }
 
   update(dt: number, state: MechanismState) {
@@ -263,10 +357,6 @@ export class CassetteMechanism {
     }
 
     const dark = THREE.MathUtils.clamp(state.dark, 0, 1);
-    this.matPrimary.color.lerpColors(this.lightPrimary, this.darkPrimary, dark);
-    this.matSecondary.color.lerpColors(this.lightSecondary, this.darkSecondary, dark);
-    this.matTick.color.set(dark > 0.5 ? "#c8cfc6" : "#6f6a5f");
-
     const energy = THREE.MathUtils.clamp(state.energy, 0, 1);
     const live = state.active && state.playing && !state.reduced;
     const bands = live ? state.bands : undefined;
@@ -292,36 +382,20 @@ export class CassetteMechanism {
     this.speed += (targetSpeed - this.speed) * (1 - Math.exp(-Math.min(dt, 0.08) * rate));
     if (Math.abs(this.speed) < 0.0005 && targetSpeed === 0) this.speed = 0;
 
-    if(state.active&&!this.awake){
-      this.phaseAtLift=this.phase;
-      this.scanAtLift=this.scanPhase;
-    }
-    this.awake=state.active;
-    this.phase += this.speed * Math.min(dt, 0.08);
-    this.travel.value = this.phase * 3.8;
-
-    // Opposing direction and 2:1 angular speed keep both optical tracks legible.
-    this.mainGear.rotation.z = this.phase ? -this.phase : 0;
-    this.innerGear.rotation.z = this.phase * 1.5 + this.scanPhase;
-    this.tickRing.rotation.z = this.phase * 0.22 + this.shimmer * 0.035;
-    this.opticalRing.rotation.z = -this.phase * 1.18 - this.scanPhase * 1.6;
-    this.mainPose=this.mainGear.rotation.z;
-    this.innerPose=this.opticalRing.rotation.z;
-    this.subGear.rotation.z = this.phase * 2.0;
-    this.subRing.rotation.z = -this.phase * 1.65 - this.shimmer * 0.22;
-
-    // Gentle luminous breathing on the optical arcs and jewel core
-    const pulse = state.active ? 0.28 + state.clarity * 0.42 + (live ? mid * .38 + this.shimmer * .8 + this.impact * .42 : 0) : 0.12;
-    this.matAccent.emissiveIntensity = pulse * .14;
-    this.matTick.color.multiplyScalar(1 + this.shimmer * .5);
-    this.matPinion.color.copy(this.accentColor);
-    this.glassOpacity = .142 + .098*state.clarity + this.shimmer*.024;
-    this.glass.opacity=this.glassOpacity;
-    this.glass.color.copy(this.lightSecondary).lerp(this.darkSecondary,dark);
-    this.bridge.opacity = .43 + mid*.08;
-    this.matAccent.color.copy(this.accentColor).multiplyScalar(.54);
-    this.matPinion.color.multiplyScalar(.74);
-    this.matPinion.emissive.copy(this.accentColor);
-    this.matPinion.emissiveIntensity = this.shimmer * .26;
+    this.phase += this.speed * dt;
+    // The stock is anchored at both guides. Only the internal drive runs.
+    this.drive.rotation.z=this.phase ? -this.phase : 0;
+    this.track.rotation.z=.105*Math.sin(this.phase*.67+this.scanPhase);
+    this.idler.rotation.z=this.phase*2;
+    const pulse = state.active ? .28+state.clarity*.42+(live ? mid*.38+this.shimmer*.8+this.impact*.42 : 0) : .12;
+    this.matAccent.emissiveIntensity=pulse*.11;
+    this.matAccent.color.copy(this.accentColor).multiplyScalar(.45);
+    this.matPinion.color.copy(this.matAccent.color);
+    this.matPinion.emissive.copy(this.matAccent.emissive);
+    this.matPinion.emissiveIntensity=this.matAccent.emissiveIntensity+(live ? this.shimmer*.14 : 0);
+    this.dark.value=dark;
+    this.rim.color.set("#fffaf5").lerp(this.cool,dark);
+    this.wire.color.set("#81797a").lerp(this.cool,dark);
   }
+  private cool=new THREE.Color("#799dad");
 }

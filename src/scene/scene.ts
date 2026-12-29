@@ -102,6 +102,7 @@ import {
 import {FilmStack,ResinLight} from "./resin";
 import {PROFILE_END,FILE_DURATION,filingMotion,playbackPose,profileFrame,profileMotion,profileStrip,ProfilePlane} from "./profile";
 import {FilmShot, opticalCue, shotEnd} from "./film-shot";
+import type {SpindleShot} from "./study-passage";
 
 // Exact 6-layer disassembly offsets matching assets/archive-assembly.glb parts.
 const EXPLODE_DEPTH: Record<string, number> = {
@@ -323,6 +324,7 @@ export class ArchiveScene {
   }
   uiOnlyParallax = false;
   private theme = new ThemeWave();
+  private themeClock = 0;
   private subduedIndex = { value: 0 };
   private selectedIndexOnly = false;
   private superPerformance = false;
@@ -354,16 +356,16 @@ export class ArchiveScene {
   }
   private themeAttribute?: THREE.InstancedBufferAttribute;
   get themeAmount() {
-    return this.theme.background(performance.now() / 1000);
+    return this.theme.background(this.themeClock);
   }
   private darkMode = false;
   setTheme(dark: boolean, immediate = false) {
     this.darkMode = dark;
     this.theme.set(
       dark,
-      performance.now() / 1000,
+      this.themeClock,
       this.selectedCell,
-      immediate,
+      immediate || this.reduced,
     );
     this.spines?.setDark(dark);
     this.setSpineLyric(this.spineLine);
@@ -818,11 +820,8 @@ export class ArchiveScene {
       alpha: false,
       powerPreference: "high-performance",
     });
-    this.renderer.setPixelRatio(
-      Math.min(devicePixelRatio, 1.5) *
-        Math.min(innerWidth / 1920, innerHeight / 1080),
-    );
-    this.renderer.setSize(initW, initH);
+    // resizeQuality allocates the actual drawing buffer before warm-up.
+    // Don't allocate a temporary screen-scaled MSAA canvas during loading.
     this.renderer.info.autoReset = false;
     this.renderer.shadowMap.enabled = true;
     // All composer passes see the same geometry within one application frame.
@@ -1248,6 +1247,21 @@ export class ArchiveScene {
     const target=this.renderer.getRenderTarget();
     try {
       if(!this.superPerformance)this.renderer.setRenderTarget(this.composer.readBuffer);
+      // Three's transmission capture draws the backs of double-sided glass
+      // separately. compile(scene) only prepares the main side for opaque
+      // output materials. Queue the missing variants before the first draw.
+      const parallel = this.renderer.extensions.has("KHR_parallel_shader_compile");
+      if (parallel && !this.renderer.extensions.has("WEBGL_multisampled_render_to_texture")) {
+        this.scene.traverseVisible(object => {
+          if (!(object instanceof THREE.Mesh)) return;
+          const mat = object.material;
+          if (!(mat.transmission > 0) || mat.side !== THREE.DoubleSide) return;
+          mat.side = THREE.BackSide;
+          mat.needsUpdate = true;
+          try { this.renderer.compile(object, this.camera, this.scene); }
+          finally { mat.side = THREE.DoubleSide; mat.needsUpdate = true; }
+        });
+      }
       this.renderer.compile(this.scene, this.camera);
     } finally {
       this.renderer.setRenderTarget(target);
@@ -1668,9 +1682,11 @@ export class ArchiveScene {
     meshes.push(label);
     const releaseCover = this.addMediaAssemblyDecals(model, meshes, textures);
     const mechanism = new CassetteMechanism();
+    if(this.mechanism)mechanism.syncDrive(this.mechanism);
     model.add(mechanism.root,mechanism.lenses);
     return {
       model,
+      mechanism,
       refreshLabel,
       setClarity: (value: number) => this.appearance.setClarity(model, value),
       updateMechanism: (
@@ -2716,6 +2732,7 @@ export class ArchiveScene {
   update(
     time: number,
     cinematic?: { reveal: number; lift: number; zoom: number; time: number },
+    spindle?: SpindleShot,
   ) {
     const elapsed = Math.max(0, time - this.last || 0.016);
     const dt = Math.min(elapsed, 0.05);
@@ -2732,6 +2749,7 @@ export class ArchiveScene {
     this.renderer.domElement.style.opacity = String(
       THREE.MathUtils.clamp(this.presence / 0.16, 0, 1),
     );
+    this.themeClock += dt;
     this.theme.beginFrame();
     themeEnvironment(this.scene, this.renderer, this.themeAmount);
     const blend =
@@ -3102,6 +3120,10 @@ export class ArchiveScene {
     }
     const layout=profileFrame(this.container.clientWidth,this.container.clientHeight);
     const useRig=this.pv && this.preferProfile && layout.enabled && !cinematic;
+    // The wide layout drives decryption with the profile timeline. Leaving
+    // that timeline must not restart the scan and film over an open file.
+    if (this.profile && this.targetDetail && !layout.enabled && !cinematic)
+      this.finishDecryption();
     const profile=useRig && (!!this.targetDetail || this.sectionTime>0);
     const trackingFile=useRig && (profile || !!launchCurves);
     if(trackingFile && this.launch){
@@ -3179,7 +3201,9 @@ export class ArchiveScene {
           cameraTarget,
           launchCurves ? 1 - Math.exp(-dt * 6.5) : detailBlend,
         );
-    const detail = this.detail;
+    // Raise only the rendered file. Leave the rack springs and the
+    // dossier clock intact so an interrupted shot can travel backwards.
+    const detail = spindle ? Math.max(this.detail,spindle.rise) : this.detail;
     const panel=trackingFile ? pose.dock : 0;
     // Scale the complete assembly, including decals and fasteners. Restore
     // the original gap between parts continuously before opening the case.
@@ -3209,7 +3233,9 @@ export class ArchiveScene {
       ? ease((this.studyPause-(filmActive?shotEnd:.24))/.68) : this.studyReadout;
     this.studyReadout += (readout-this.studyReadout)*(this.reduced || trackingFile ? 1 : 1-Math.exp(-dt*10));
     if(!this.targetDetail && !launchCurves && this.detail<.001)this.studyReadout=0;
-    const effectiveClarity = launchCurves
+    // Let the shell clear under the smoked surface before withdrawing it.
+    // The dossier's amber height scan belongs to decryption, not this dolly.
+    const effectiveClarity = spindle ? Math.max(this.modelClarity(),spindle.unseal) : launchCurves
       ? Math.max(this.modelClarity(), launchCurves.clarity)
       : this.modelClarity();
     this.appearance.apply(this.model, ease(this.lift.value / restingLift), detail);
@@ -3226,10 +3252,16 @@ export class ArchiveScene {
     }
     this.appearance.setClarity(this.model, effectiveClarity);
     if(this.modelShell){
-      this.modelShell.userData.profile.value=trackingFile?pose.diffuser:panel;
+      const diffuser=trackingFile?pose.diffuser:panel;
+      this.modelShell.userData.profile.value=spindle
+        ? Math.max(diffuser,spindle.rise*this.themeAmount)*(1-spindle.clear) : diffuser;
       this.modelShell.userData.inspectionFrost.value=trackingFile?detail*(1-panel):0;
     }
-    if(this.mediaLabel)(this.mediaLabel.material as THREE.Material).opacity*=1-panel;
+    const paper=spindle?.paper??1;
+    if(this.mediaLabel)(this.mediaLabel.material as THREE.Material).opacity*=(1-panel)*paper;
+    // The selected spine carries two thumbnail quads behind the HD decal.
+    // Fade this mesh only. The atlas uniforms also drive every neighbour.
+    if(this.mediaTopSpine)(this.mediaTopSpine.material as THREE.Material).opacity=paper;
     const fade=this.reduced ? 1 : 1-Math.exp(-dt*8);
     const printTarget=this.pv ? this.wantPrint*(1-panel) : 1;
     const coverTarget=this.pv ? this.wantCover*(1-panel) : 1;
@@ -3239,19 +3271,19 @@ export class ArchiveScene {
     const art=this.spineInk.coverVisibility;
     art.value+=(coverTarget-art.value)*fade;
     if(Math.abs(art.value-coverTarget)<.001)art.value=coverTarget;
-    if(this.mediaCover)(this.mediaCover.material as THREE.Material).opacity=art.value*(1-panel);
+    if(this.mediaCover)(this.mediaCover.material as THREE.Material).opacity=art.value*(1-panel)*paper;
     const showInterior = Boolean(
-      cinematic || launchCurves || this.targetDetail > 0 || this.detail > 0.03,
+      cinematic || launchCurves || this.targetDetail > 0 || detail > 0.03,
     );
     for (const child of this.model.children) {
       // The projected dossier already carries its own print, including
       // when the system supplies only a small thumbnail.
       if (child.userData.detailOnly) child.visible = showInterior &&
-        (!profile || child.userData.surface !== "Printed_Label");
+        ((!profile && !spindle) || child.userData.surface !== "Printed_Label");
     }
     const mechActive =
       !cinematic &&
-      (Boolean(launchCurves) || this.detail > 0.06 || this.targetDetail > 0);
+      (Boolean(launchCurves) || detail > 0.06 || this.targetDetail > 0);
     const mechEnergy = Math.min(
       1,
       Math.max(
@@ -3261,9 +3293,10 @@ export class ArchiveScene {
     );
     if (this.mechanism) {
       this.mechanism.root.visible =
-        Boolean(launchCurves) || this.detail > 0.04 || this.targetDetail > 0;
+        Boolean(launchCurves) || detail > 0.04 || this.targetDetail > 0;
       if (this.mechanism.root.visible) {
-        this.mechanism.update(dt, {
+        if(spindle?.mechanism)this.mechanism.syncDrive(spindle.mechanism);
+        this.mechanism.update(spindle?.mechanism ? 0 : dt, {
           active: mechActive,
           playing: Boolean(launchCurves) || Boolean(this.playbackMedia?.playing),
           clarity: effectiveClarity,
@@ -3316,7 +3349,7 @@ export class ArchiveScene {
       this.appearance.apply(o.group, quality, detail);
       this.appearance.setTheme(
         o.group,
-        this.theme.sample(o.cell, time),
+        this.theme.sample(o.cell, this.themeClock),
         indexDim(o.lift.value),
       );
       o.clarity = this.motion.modelDecryption
@@ -3360,7 +3393,7 @@ export class ArchiveScene {
     }
     this.appearance.setTheme(
       this.model,
-      this.theme.sample(this.selectedCell, time),
+      this.theme.sample(this.selectedCell, this.themeClock),
       indexDim(this.lift.value),
     );
     this.model.position.set(
@@ -3420,6 +3453,11 @@ export class ArchiveScene {
         profileYaw,
       tiltZ * selectedTiltWeight,
     );
+    if(spindle){
+      this.model.position.y+=(INSPECTION_LIFT-this.lift.value)*spindle.rise;
+      this.model.rotation.set(this.model.rotation.x*(1-spindle.face),
+        this.model.rotation.y*(1-spindle.face),this.model.rotation.z*(1-spindle.face));
+    }
     // Measured from frame 787: X edge (382,-204), adjacent row (78,38).
     // The label vertical edge constrains height; the file base is occluded.
     // Do not calibrate field of view from the visible fragment of a file.
@@ -3448,7 +3486,7 @@ export class ArchiveScene {
       ? this.container.clientWidth / this.container.clientHeight / (16 / 9)
       : 1;
     const openingSpan = (value: number) => value / Math.min(1, openingAspect);
-    const distance = THREE.MathUtils.lerp(
+    let distance = THREE.MathUtils.lerp(
       THREE.MathUtils.lerp(28 + 7 * orbit, this.pv && !cinematic ? shelfCamera.distance : 140, settle),
       trackingFile ? pose.distance : 72,
       trackingFile ? pose.follow : detail,
@@ -3608,11 +3646,21 @@ export class ArchiveScene {
         up,
         ((aimY - 0.5) * height) / pixelScale,
       );
-      cameraAim.lerp(detailAim, trackingFile?pose.follow:detail);
+      cameraAim.lerp(detailAim, trackingFile?pose.follow:this.detail);
+    }
+    if(spindle){
+      const {face,follow}=spindle;
+      const center=this.detailPoint.copy(this.model.position);
+      center.y+=1.85+spindle.aimY;
+      if(!trackingFile)cameraAim.y+=(INSPECTION_LIFT-this.lift.value)*spindle.rise*(1-this.detail);
+      cameraAim.lerp(center,follow);
+      viewDirection.lerp(this.detailDirection.set(0,0,1),face).normalize();
+      framing.span=THREE.MathUtils.lerp(framing.span,spindle.span,follow);
+      distance=1/THREE.MathUtils.lerp(1/distance,1/spindle.distance,face);
     }
     const cameraPosition = this.eyePoint.copy(cameraAim)
       .addScaledVector(viewDirection, distance);
-    if (!cinematic && this.motion.pointerParallax && !this.uiOnlyParallax && !profile) {
+    if (!cinematic && this.motion.pointerParallax && !this.uiOnlyParallax && !profile && !spindle) {
       cameraPosition.x += this.pointer.x * 0.12;
       cameraPosition.y -= this.pointer.y * 0.12;
     }
@@ -3620,7 +3668,7 @@ export class ArchiveScene {
       this.targetDetail || this.detail > 0.01 || Boolean(launchCurves)
         ? this.motion.detailTransition
         : this.motion.selectionTransition;
-    const cameraBlend = cinematic || this.snapCamera || trackingFile
+    const cameraBlend = cinematic || this.snapCamera || trackingFile || spindle
       ? 1
       : cameraTransition
         ? 1 - Math.exp(-dt * (launchCurves ? 6.4 : 5))
@@ -3633,6 +3681,7 @@ export class ArchiveScene {
     this.camera.position.lerp(cameraPosition, cameraBlend);
     this.cameraAim.lerp(cameraAim, cameraBlend);
     this.camera.lookAt(this.cameraAim);
+    if(spindle?.bank)this.camera.rotateZ(-spindle.bank);
     const cameraMoving =
       (this.camera.position.x - prevCamX) ** 2 +
         (this.camera.position.y - prevCamY) ** 2 +
@@ -3673,14 +3722,14 @@ export class ArchiveScene {
     // The camera sees the tops of both adjacent columns during extraction.
     const rackShoulder=trackingFile ? detail*(1-pose.turn) : 0;
     // Keep the shelf below the exposed reel during the playback close-up.
-    const rackDrop=3*panel+1.75*(launchCurves?.zoom??0);
-    const rackView=trackingFile?detail*(.18+.82*panel):detail;
+    const rackDrop=3*panel+1.75*(launchCurves?.zoom??0)+(spindle?.rackDrop??0);
+    const rackView=trackingFile?detail*(.18+.82*panel):this.detail;
     const shelfHaze=this.pv ? (1-fogTheme)*(1-detail) : 0;
     const inspectionHaze=trackingFile ? detail*(1-panel)*(1-fogTheme) : 0;
     // Once the camera dips below the shelf horizon, the fogged floor
     // must meet the background without leaving a dark horizontal seam.
     if(shelfHaze)fog.color.lerp(this.shelfFog,shelfHaze*.68);
-    if(panel>0)fog.color.lerp(this.scene.background as THREE.Color,panel);
+    if(panel>0 || spindle)fog.color.lerp(this.scene.background as THREE.Color,Math.max(panel,spindle?.rise??0));
     fog.near =
       renderedDistance + THREE.MathUtils.lerp(2 - 3 * fogTheme, -.4, detail)-.23*shelfHaze+.55*inspectionHaze;
     fog.far =
@@ -3688,7 +3737,11 @@ export class ArchiveScene {
 
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();
-    this.sectionStrip.update(this.camera,trackingFile?pose.strip:panel,this.themeAmount,this.reduced ? 0 : Math.min(elapsed,.15));
+    const strip=(trackingFile?pose.strip:panel)*(spindle?.paper??1);
+    const themeActive = this.theme.active(this.themeClock);
+    const themeRippleActive = themeActive && !cinematic && !this.reduced;
+    const stripSweep = themeActive ? this.theme.progress(this.themeClock) : 1;
+    this.sectionStrip.update(this.camera,strip,this.darkMode?1:0,this.reduced ? 0 : Math.min(elapsed,.15),this.theme.startBackground,stripSweep);
     // Build and compact the instance set only after the actual damped camera
     // is final for this frame. Picking uses the same packed index-to-cell map.
     const fixed = (Boolean(cinematic) || !this.looping) && !responsiveOpening;
@@ -3728,23 +3781,33 @@ export class ArchiveScene {
       if(file){
         if(this.films && onShelf(file)){
           file.updateMatrix();
-          this.films.add(file.matrix,this.theme.sample(cell,time));
+          this.films.add(file.matrix,this.theme.sample(cell,this.themeClock));
         }
         continue;
       }
       const x = (lane - 2) * COLUMN_SPACING - trackX;
       const sx = hasRhythm ? screenX(row, lane) : 0;
+      const waveRipple = themeRippleActive
+        ? this.theme.ripple(cell, this.themeClock) * (1 - detail)
+        : 0;
       const y =
         -4.6 +
         field(row, lane, sx) +
         (hasHover ? hoverLift(cell) : 0) -
         (hasPresentationDrop ? this.presentationDrop(cell) : 0) - rackDrop +
+        0.36 * waveRipple +
         (lane<selectedLane ? .27 : lane>selectedLane ? .84 : 0)*rackShoulder;
       const z = (row - 15.5) * ROW_SPACING + entryZ + this.rail.value;
       if (!fixed && !this.visibility.intersects(x, y, z)) continue;
       const slope = field(row + 0.5, lane, sx) - field(row - 0.5, lane, sx);
       this.dummy.position.set(x, y, z);
-      this.dummy.rotation.set(slope * 0.024 * (1 - detail) + tiltX, 0, tiltZ);
+      this.dummy.rotation.set(
+        slope * 0.024 * (1 - detail) +
+          tiltX +
+          0.045 * waveRipple * (this.darkMode ? 1 : -1),
+        0,
+        tiltZ,
+      );
       this.dummy.scale.set(1,1,SHEET_DEPTH_SCALE);
       this.dummy.updateMatrix();
       if (this.relayActive)
@@ -3757,7 +3820,7 @@ export class ArchiveScene {
       const i = this.drawnCells.length;
       this.ensureInstanceCapacity(i + 1);
       this.drawnCells.push(cell);
-      const tint=this.theme.sample(cell,time);
+      const tint=this.theme.sample(cell,this.themeClock);
       this.films?.add(this.dummy.matrix,tint);
       this.themeUpdates?.scalar(i,tint);
       this.matrixUpdates!.set(i * 16, this.dummy.matrix.elements);
@@ -3774,7 +3837,7 @@ export class ArchiveScene {
     if (matricesChanged || countChanged) this.boundsDirty = true;
     this.themeUpdates?.commit();
     this.resin.update(this.light,this.model.position,this.instances[0],this.outgoing,
-      aperture*(1-.18*this.glideMix)*(1-.74*fogTheme),detail,rackView,source,
+      aperture*(1-.18*this.glideMix)*(1-.74*fogTheme),spindle ? Math.max(this.detail,spindle.clear) : detail,rackView,source,
       trackingFile ? pose.turn : detail);
     this.spines ??= new SpineAtlas(this.scene, this.spineInk);
     // Keep spine tile indices locked to the frustum-compacted instanceMatrix even
@@ -3854,7 +3917,7 @@ export class ArchiveScene {
     // A changed instance buffer already proves the image changed. Avoid a
     // material/matrix snapshot on those busy frames; capture when it settles.
     if (
-      matricesChanged || filmChanged ||
+      matricesChanged || filmChanged || themeActive ||
       (this.sectionStrip.strip.visible && !this.reduced) ||
       cinematic ||
       mechActive ||

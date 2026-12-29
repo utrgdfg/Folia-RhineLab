@@ -242,15 +242,16 @@ test('精密齿轮机芯按 2:1 反向啮合运转，带平滑阻尼加减速并
   const {CassetteMechanism}=mod.exports
   const mech=new CassetteMechanism()
   assert.equal(mech.root.userData.assemblyPart,'optical-core')
-  assert.ok(mech.root.children.length>=7,'应包含主齿轮、内轮、刻度环、光学弧、轴承与副齿轮')
+  for(const part of [mech.drive,mech.idler,mech.track,mech.lenses])
+    assert.ok(mech.root.getObjectById(part.id)===part,'主副轮、光学弧和透镜都应装在机芯内')
   for(let i=0;i<30;i++) mech.update(0.05,{active:true,playing:true,clarity:1,energy:0.4,dark:0,reduced:false,accentHex:'#2e7d9b'})
-  const mainZ=mech.root.children[0].rotation.z
-  const subZ=mech.root.children[6].rotation.z
+  const mainZ=mech.drive.rotation.z
+  const subZ=mech.idler.rotation.z
   assert.ok(mainZ < -0.2,'主齿轮应顺时针运转')
   assert.ok(Math.abs(subZ + mainZ*2) < 1e-6,'副齿轮应保持精确 2:1 反向齿比')
   const mechReduced=new CassetteMechanism()
   mechReduced.update(0.05,{active:true,playing:true,clarity:1,energy:0.8,dark:1,reduced:true})
-  assert.equal(mechReduced.root.children[0].rotation.z,0,'减少动态效果时应保持静止')
+  assert.equal(mechReduced.drive.rotation.z,0,'减少动态效果时应保持静止')
 })
 
 test('CardAppearance 处理包含齿轮机芯分组的档案盒时全程不崩溃且材质遍历安全',()=>{
@@ -291,7 +292,11 @@ test('CardAppearance 处理包含齿轮机芯分组的档案盒时全程不崩�
       const mat=obj.material
       assert.ok(mat && typeof mat.uuid==='string','每个 Mesh 都应有合法材质')
       assert.equal(typeof mat.opacity,'number')
-      assert.ok(mat.color && typeof mat.color.r==='number','每个 Mesh 材质都应带 color 供 renderState 采样')
+      if(mat.isShaderMaterial){
+        assert.ok(Number.isFinite(mat.uniforms.night.value))
+        assert.ok(mat.uniforms.density.value>0 && Number.isFinite(mat.uniforms.density.value))
+        assert.equal(mat.depthWrite,false)
+      }else assert.ok(Number.isFinite(mat.color.r),'普通材质应带 color 供 renderState 采样')
     })
     appearance.dispose(model)
   })

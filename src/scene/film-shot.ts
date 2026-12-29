@@ -114,7 +114,6 @@ export class FilmShot {
     this.rig.add(source);
     source.position.y=-1.85;
     source.scale.z=1+.69*cue.tilt;
-    mechanism.extendProbes(cue.tilt);
     mechanism.setExposure(cue.independent,cue.tilt);
     try{
       // Keep the same linear blend and tone mapping even at full opacity.
@@ -132,7 +131,6 @@ export class FilmShot {
       parent.add(source);
       source.position.y=0;
       source.scale.z=1;
-      mechanism.extendProbes(0);
       mechanism.setExposure(0,0);
     }
   }

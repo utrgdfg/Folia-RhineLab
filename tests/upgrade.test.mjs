@@ -338,11 +338,14 @@ test('低频推动主轮，中频推动内圈，高频点亮副轮，减弱动�
     return m
   }
   const base=run(0,0,0),bass=run(1,0,0),mid=run(0,1,0),high=run(0,0,1)
-  assert.ok(bass.mainGear.rotation.z<base.mainGear.rotation.z)
-  assert.equal(bass.subGear.rotation.z,-2*bass.mainGear.rotation.z)
-  assert.ok(mid.innerGear.rotation.z>base.innerGear.rotation.z)
-  assert.ok(high.matPinion.emissiveIntensity>base.matPinion.emissiveIntensity)
-  assert.equal(run(1,1,1,true).mainGear.rotation.z,0)
+  assert.ok(bass.drive.rotation.z<base.drive.rotation.z)
+  assert.equal(bass.idler.rotation.z,-2*bass.drive.rotation.z)
+  assert.ok(mid.track.rotation.z>base.track.rotation.z)
+  assert.ok(high.matPinion.emissiveIntensity>high.matAccent.emissiveIntensity)
+  assert.equal(run(1,1,1,true).drive.rotation.z,0)
+  const copy=new CassetteMechanism()
+  copy.syncDrive(bass)
+  for(const key of ['phase','scanPhase','speed','impact','bassFloor','shimmer'])assert.equal(copy[key],bass[key])
 })
 
 test('双环空腔贯通，连带边界成对，透镜可以与转子独立拆分',()=>{
@@ -355,16 +358,23 @@ test('双环空腔贯通，连带边界成对，透镜可以与转子独立拆�
     if(node.geometry?.type!=='LatheGeometry')return
     rings++
     const v=node.geometry.attributes.position
-    for(let i=0;i<v.count;i++)assert.ok(Math.hypot(v.getX(i),v.getY(i))>.19)
+    const bearing=node.parent===m.drive||node.parent===m.idler?node.parent.parent:node.parent
+    const bore=(bearing.position.x<0?203:73)*.0025
+    for(let i=0;i<v.count;i++)assert.ok(Math.hypot(v.getX(i),v.getY(i))>=bore-1e-6)
   })
   assert.ok(rings>=15)
-  const [film,...edges]=m.lenses.children.at(-1).children
+  const film=m.lenses.children.find(o=>o.material===m.film)
+  const edges=m.lenses.children.filter(o=>o.geometry?.type==='TubeGeometry')
   assert.equal(edges.length,2)
   const {position,uv}=film.geometry.attributes
-  for(let i=0;i<position.count;i+=2){
+  for(let i=0;i<position.count;i+=4){
     assert.equal(uv.getY(i),0)
     assert.equal(uv.getY(i+1),1)
-    assert.ok(Math.abs(position.getZ(i+1)-position.getZ(i)-.1)<1e-6)
+    for(const j of [0,1]){
+      assert.ok(Math.abs(position.getZ(i+j)-position.getZ(i+3-j)-.008)<1e-6)
+      const edge=edges[j].geometry.parameters.path.getPointAt(uv.getX(i))
+      assert.ok(edge.distanceTo(new THREE.Vector3().fromBufferAttribute(position,i+j))<1e-5)
+    }
   }
 })
 
@@ -396,6 +406,41 @@ test('∞ 阵列首尾连续，交点错层，退出查看器释放实例缓冲�
   assert.ok(camera.position.equals(pose))
 })
 
+test('无限环倒放抽出单张档案，手动轨道不被改写，接管时与墙面镜头对齐',()=>{
+  const {OpticalStudy}=sceneModule('optical-study')
+  const {spindleShot}=sceneModule('study-passage')
+  for(const aspect of [16/9,680/880]){
+    const study=new OpticalStudy(new THREE.Scene())
+    const orbit=new THREE.PerspectiveCamera(40,aspect),target=new THREE.Vector3()
+    study.select('infinity',orbit,target,false)
+    study.update(9,orbit,target,0,false)
+    orbit.position.set(2,4,14)
+    orbit.lookAt(target)
+    const original=orbit.quaternion.clone(),pose=spindleShot(.55,aspect)
+    const leaves=study.leaves,transform=new THREE.Matrix4()
+    for(let i=1;i<=100;i++){
+      study.update(.0362,orbit,target,0,false,undefined,1,i/100)
+      const camera=study.flight.project(orbit)
+      study.flight.extract(leaves,i/100,pose)
+      leaves.getMatrixAt(110,transform)
+      assert.ok(transform.elements.every(Number.isFinite))
+      assert.ok(camera.projectionMatrix.elements.every(Number.isFinite))
+      assert.ok(camera.position.toArray().every(Number.isFinite))
+    }
+    assert.ok(orbit.quaternion.equals(original))
+    assert.deepEqual(orbit.position.toArray(),[2,4,14])
+    const reveal=leaves.geometry.getAttribute('reveal')
+    for(let j=0;j<leaves.count;j++)assert.equal(reveal.getX(j),Number(j===110))
+    const camera=study.flight.camera
+    camera.updateMatrixWorld()
+    const center=new THREE.Vector3().setFromMatrixPosition(transform).project(camera)
+    assert.ok(Math.abs(center.x)<1e-5&&Math.abs(center.y+2*pose.aimY/pose.span)<1e-5)
+    const height=new THREE.Vector3(0,69.1,0).applyMatrix4(transform).project(camera)
+    assert.ok(Math.abs(Math.abs(height.y-center.y)-2*3.7/pose.span)<1e-5)
+    study.release()
+  }
+})
+
 test('六层沿原路收回，运动中不穿过相邻层',()=>{
   const {layerTravel}=sceneModule('motion')
   const depths=[-2,-1,-.2,.6,1.7,2.4]
@@ -420,7 +465,7 @@ test('双环溶解前后相机同轴，倾角只在完全接管后变化',()=>{
   assert.equal(opticalCue(shotEnd).opacity,0)
 })
 
-test('渲染中断后机芯、探针与目标缓冲区恢复',()=>{
+test('渲染中断后机芯、光学夹层与目标缓冲区恢复',()=>{
   const {FilmShot,opticalCue}=sceneModule('film-shot')
   const {CassetteMechanism}=sceneModule('cassette-mechanism')
   const THREE=require('three'),m=new CassetteMechanism(),scene=new THREE.Scene()
@@ -429,12 +474,13 @@ test('渲染中断后机芯、探针与目标缓冲区恢复',()=>{
   const r={domElement:{width:640,height:360},autoClear:false,getRenderTarget:()=>prior,
     setRenderTarget(t){this.current=t},render(){throw Error('interrupted')}}
   camera.position.z=10
-  const z=m.probes[1].position.z
+  const exposure=()=>[m.body,m.throat,m.roof,m.film].map(v=>v.uniforms.density.value).concat(m.rim.opacity,m.wire.opacity)
+  const original=exposure()
   assert.throws(()=>film.draw(r,scene,m,opticalCue(6),4,0,camera,new THREE.Vector3()),/interrupted/)
   assert.equal(m.root.parent,scene)
   assert.equal(m.root.scale.z,1)
   assert.equal(m.root.position.y,0)
-  assert.equal(m.probes[1].position.z,z)
+  assert.deepEqual(exposure(),original)
   assert.equal(r.current,prior)
   assert.equal(r.autoClear,false)
   film.release()
@@ -861,4 +907,90 @@ test('树脂保持线性高光，仅在设备支持相应半浮点多重采样�
     }
     composer.dispose()
   }
+})
+
+test('ThemeWave 支持斜向波浪扩散、涟漪脉冲、收敛快路径和立即切换', () => {
+  const {ThemeWave}=sceneModule('theme-motion')
+  const wave = new ThemeWave()
+  assert.equal(wave.active(10), false)
+  assert.equal(wave.background(10), 0)
+  assert.equal(wave.pulse(10), 0)
+
+  const origin = {row: 12, lane: 2}
+  const near = {row: 12, lane: 2}
+  const far = {row: 24, lane: 4}
+
+  wave.set(true, 1.0, origin, false)
+  assert.equal(wave.active(1.0), true)
+  assert.equal(wave.startBackground, 0)
+  assert.equal(wave.background(1.0), 0)
+  assert.equal(wave.progress(1.0), 0)
+
+  // 中途近处卡片先启动且先抬起波峰，远处卡片滞后跟进
+  wave.beginFrame()
+  const nearMid = wave.sample(near, 1.28)
+  const farMid = wave.sample(far, 1.28)
+  const nearRipple = wave.ripple(near, 1.28)
+  const farRipple = wave.ripple(far, 1.28)
+  assert.ok(nearMid > farMid, `near (${nearMid}) should lead far (${farMid})`)
+  assert.ok(nearRipple > 0.7 && nearRipple <= 1.01, `unexpected nearRipple ${nearRipple}`)
+  assert.ok(farRipple < nearRipple, `farRipple (${farRipple}) should lag nearRipple (${nearRipple})`)
+  assert.ok(wave.pulse(1.46) > 0.9, 'background pulse peaks near midpoint')
+
+  // 收敛后进入快路径，状态与涟漪归零
+  assert.equal(wave.active(2.2), false)
+  assert.equal(wave.background(2.2), 1)
+  assert.equal(wave.progress(2.2), 1)
+  assert.equal(wave.pulse(2.2), 0)
+  assert.equal(wave.sample(far, 2.2), 1)
+  assert.equal(wave.ripple(far, 2.2), 0)
+
+  // 立即切换跳过过渡
+  wave.set(false, 3.0, origin, true)
+  assert.equal(wave.active(3.0), false)
+  assert.equal(wave.background(3.0), 0)
+  assert.equal(wave.ripple(near, 3.0), 0)
+})
+
+test('ThemeWave 半途反向打断时从当前位置无缝折返且不跳变', () => {
+  const {ThemeWave}=sceneModule('theme-motion')
+  const wave = new ThemeWave()
+  const origin = {row: 10, lane: 1}
+  wave.set(true, 0, origin, false)
+  wave.beginFrame()
+  const beforeBg = wave.background(0.45)
+  const beforeCard = wave.sample(origin, 0.45)
+  assert.ok(beforeBg > 0.2 && beforeBg < 0.8)
+  assert.ok(beforeCard > 0.5 && beforeCard <= 1)
+
+  wave.set(false, 0.45, origin, false)
+  const rightAfterBg = wave.background(0.45)
+  const rightAfterCard = wave.sample(origin, 0.45)
+  assert.ok(Math.abs(rightAfterBg - beforeBg) < 1e-6)
+  assert.ok(Math.abs(rightAfterCard - beforeCard) < 1e-6)
+  assert.ok(wave.background(1.65) === 0)
+})
+
+test('themeSweepState 亮暗双向扫光方向相反、首尾淡出归零、回波滞后随行', () => {
+  const {themeSweepState}=sceneModule('../theme-transition')
+  const d0 = themeSweepState(0, true)
+  const dMid = themeSweepState(0.5, true)
+  const d1 = themeSweepState(1, true)
+  assert.equal(d0.beamX, -26)
+  assert.equal(d1.beamX, 126)
+  assert.equal(d0.beamOpacity, 0)
+  assert.equal(d1.beamOpacity, 0)
+  assert.equal(d0.flareOpacity, 0)
+  assert.ok(d1.flareOpacity < 1e-6)
+  assert.ok(dMid.beamOpacity > 0.9 && dMid.beamOpacity <= 0.94)
+  assert.ok(dMid.echoOpacity > 0.5 && dMid.echoOpacity <= 0.58)
+  assert.ok(dMid.flareOpacity > 0.2 && dMid.flareOpacity <= 0.24)
+  assert.ok(dMid.echoX < dMid.beamX, 'echo lags behind beam when sweeping left-to-right')
+
+  const l0 = themeSweepState(0, false)
+  const lMid = themeSweepState(0.5, false)
+  const l1 = themeSweepState(1, false)
+  assert.equal(l0.beamX, 126)
+  assert.equal(l1.beamX, -26)
+  assert.ok(lMid.echoX > lMid.beamX, 'echo lags behind beam when sweeping right-to-left')
 })

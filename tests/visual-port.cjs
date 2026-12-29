@@ -10,7 +10,9 @@ for(const arg of process.argv.slice(2)){
     'Unknown visual test argument: '+arg)
 }
 const baseline=process.argv.includes('--baseline')
-const zip = unzipSync(fs.readFileSync((process.env.RHINE_OUT || 'dist')+'/'+id+'-'+(baseline?'0.5.19':version)+'.zip'))
+const testedVersion=baseline?'0.5.20':version
+const zip = unzipSync(fs.readFileSync((process.env.RHINE_OUT || 'dist')+'/'+id+'-'+testedVersion+'.zip'))
+assert.equal(JSON.parse(Buffer.from(zip['mod.json']).toString()).version,testedVersion)
 
 async function check(){
   const browser = await chromium.launch({executablePath:process.env.RHINE_CHROME,headless:true,
@@ -300,7 +302,11 @@ async function check(){
       await pref('rhythm','wave')
       await page.evaluate(()=>{window.playing=false;window.band=[0,0,0]})
       await click('#theme')
-      await wait(1250)
+      if(!baseline){
+        await page.waitForFunction(()=>!q('.theme-veil').hidden&&+q('.theme-flare').style.opacity>.17)
+        await shot('theme-prism')
+        await page.waitForFunction(()=>q('.theme-veil').hidden&&!q('.lab').classList.contains('theme-shifting'))
+      }else await wait(1250)
       await shot('theme')
       await click('#theme')
       await wait(1300)
@@ -310,9 +316,21 @@ async function check(){
       await study('close')
       await closed()
       await jump('infinity','wall')
+      await page.waitForFunction(()=>q('.model-viewer').classList.contains('crossing'))
+      await shot('loop-settled')
       await study('optics')
       await mid('infinity-optics')
+      if(!baseline){
+        await wait(1600)
+        await shot('loop-rewind')
+        await page.waitForFunction(()=>q('.model-viewer').dataset.study==='infinity'&&parseFloat(q('.model-viewer').style.opacity)<.95)
+        await shot('loop-pick')
+        await page.waitForFunction(()=>q('.model-viewer').dataset.study==='optics'&&parseFloat(q('.model-viewer').style.opacity)>.2)
+        await shot('loop-transfer')
+      }
       await settle()
+      await wait(5200)
+      await shot('optics-settled')
       await back('switch-back','optics-detail')
       await rest()
       await shot('docked')
@@ -350,12 +368,25 @@ async function check(){
       await page.waitForFunction(()=>q('.model-viewer').dataset.study==='case'&&q('.model-viewer').dataset.exploded==='true')
       await settle()
       await study('assemble')
+      if(!baseline){
+        await study('infinity')
+        await settle()
+        await study('explode')
+        await page.waitForFunction(()=>q('.model-viewer').dataset.study==='case'&&q('.model-viewer').dataset.exploded==='true')
+        await settle()
+        await shot('loop-exploded')
+        await study('assemble')
+      }
       await study('optics')
       await study('infinity')
       await study('close')
       await closed()
       await page.emulateMedia({reducedMotion:'reduce'})
       await wait(220)
+      if(!baseline){
+        await click('#theme')
+        assert.ok(await page.evaluate(()=>q('.theme-veil').hidden))
+      }
       await click('#pv-model')
       await settle()
       await study('optics')
@@ -481,7 +512,7 @@ async function check(){
     await shot('card-rest')
     await page.evaluate(()=>test.stop())
     assert.deepEqual(errors,[])
-    console.log('PASS',version,night?'dark':'light')
+    console.log('PASS',testedVersion,night?'dark':'light')
   }finally{await browser.close()}
 }
 check().catch(e=>{console.error(e);process.exitCode=1})

@@ -2,7 +2,7 @@
 
 本独立同人模组与 Folia、鹰角网络及下列项目无官方关联。开源许可仅覆盖各作者有权许可的部分。
 
-- 同项目的 RhineLab-Wallpaper v0.1.19 分支（Apache-2.0）提供玻璃光照、边缘处理、分频律动、机芯、场景转场、无限环标注、启动和档案袋排版改进。已针对 Folia 的播放、视口及生命周期调整。未引入壁纸宿主接口、外部搜图服务或私有标志。
+- 同项目的 RhineLab-Wallpaper v0.1.19 至 v0.1.23（d4968c5，Apache-2.0）提供玻璃光照、边缘处理、分频律动、双环机芯和连带、无限环标注与抽卡运镜、明暗扫光、启动和档案袋排版改进。已针对 Folia 的播放、视口及生命周期调整。未引入壁纸宿主接口、外部搜图服务或私有标志。
 
 - [Rhine Lab Music](https://github.com/RelaxFish01/rhine-lab-music/tree/973e5988f505fc15a69e1609897f43d8621d7d0c) 的 scene、inspection-overlay、startup、types 和 RhineScene.vue 的接线逻辑按 Apache-2.0 复用。见 LICENSE 和 licenses/Rhine-Lab-Music-NOTICE.txt。修改了数据来源、标签、资源寻址、标志和启动文字，未引入 LX Music 播放器。
 - [RhineLabUI](https://github.com/LBEILC/RhineLabUI/tree/12cc5e4013acb9408f753ff71de6b8492299b7c8) © 2026 LBEILC（含 PR #15 渲染裁剪与 AO/阴影复用优化，贡献者 PacificSauryMan）。两份原始 GLB、建模与材质、开场 25fps 轨迹、同步文档解密、视锥裁剪及模型查看器均按 MIT 复用，见 licenses/RhineLabUI-MIT.txt。查看器适配 Shadow DOM，移除手柄、壁纸、原版角色名及独立商业字形文件。

@@ -125,10 +125,10 @@ export class ProfilePlane {
 // Lower-left ribbon. Timing is in the supplied clip's 30 fps timebase.
 export function profileStrip(){
   const material=new THREE.ShaderMaterial({
-    uniforms:{dark:{value:0}},
-    vertexShader:`varying vec2 st;
-      void main(){st=uv;gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);}`,
-    fragmentShader:`varying vec2 st; uniform float dark;
+    uniforms:{dark:{value:0},themeFrom:{value:0},themeSweep:{value:1}},
+    vertexShader:`varying vec2 st; varying float cardIdx;
+      void main(){st=uv;cardIdx=float(gl_InstanceID)/17.;gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);}`,
+    fragmentShader:`varying vec2 st; varying float cardIdx; uniform float dark,themeFrom,themeSweep;
     void main(){
       vec2 p=st-.5;
       float px=max(.002,max(fwidth(p.x),fwidth(p.y)));
@@ -143,10 +143,21 @@ export function profileStrip(){
       float seal=1.-smoothstep(.008,.017+px*.8,dSeal);
       float dRivet=length((abs(p)-vec2(.44,.42))*vec2(1.,.74));
       float rivet=1.-smoothstep(.016,.028+px,dRivet);
+      float localDark=dark;
+      float sweepGlow=0.;
+      if(themeSweep<.999){
+        float ord=dark>.5?cardIdx:(1.-cardIdx);
+        float w=smoothstep(ord-.18,ord+.18,themeSweep*1.36-.18);
+        localDark=mix(themeFrom,dark,w);
+        sweepGlow=pow(4.*w*(1.-w),1.35);
+      }
       vec3 body=mix(vec3(.41,.36,.29),vec3(1.34,1.29,1.18),smoothstep(-.36,.46,p.x+.16*p.y));
-      body=mix(body,vec3(.028,.055,.086),dark);
-      body+=mix(vec3(.78,.77,.73),vec3(.085,.122,.162),dark)*(lip*1.05+thicknessBand*.26+shine*.72+seal*1.9);
-      body+=dark*vec3(.11,.042,.008)*seal;
+      body=mix(body,vec3(.028,.055,.086),localDark);
+      body+=mix(vec3(.78,.77,.73),vec3(.085,.122,.162),localDark)*(lip*1.05+thicknessBand*.26+shine*.72+seal*1.9);
+      body+=localDark*vec3(.11,.042,.008)*seal;
+      if(sweepGlow>.001){
+        body+=mix(vec3(1.,.66,.32),vec3(.40,.82,1.),dark)*sweepGlow*(lip*.95+seal*1.2+.14);
+      }
       gl_FragColor=vec4(body*(1.-.62*rivet),.85*alphaEdge);
       #include <tonemapping_fragment>
       #include <colorspace_fragment>
@@ -194,7 +205,7 @@ export function profileStrip(){
     strip.instanceMatrix.needsUpdate=true
   }
   const local=new THREE.Matrix4()
-  function update(camera:THREE.PerspectiveCamera,level:number,dark:number,dt:number){
+  function update(camera:THREE.PerspectiveCamera,level:number,dark:number,dt:number,themeFrom=dark,themeSweep=1){
     strip.visible=level>0
     if(!strip.visible){clock=0;return}
     place(dt)
@@ -204,6 +215,8 @@ export function profileStrip(){
     strip.matrix.multiplyMatrices(camera.matrixWorld,local)
     strip.matrixWorldNeedsUpdate=true
     material.uniforms.dark.value=dark
+    material.uniforms.themeFrom.value=themeFrom
+    material.uniforms.themeSweep.value=themeSweep
     material.uniformsNeedUpdate=true
   }
   return {strip,update}

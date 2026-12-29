@@ -31,11 +31,12 @@ const optics=`
   uniform sampler2D nearest;
   varying vec4 lighting;
   uniform vec3 room;
-  uniform float dark,frame,spin,packing;
+  uniform float dark,roomTheme,themeFrom,themeSweep,frame,spin,packing;
   uniform vec2 resolution;
   uniform mat4 projectionMatrix;
   #ifndef REAR
     uniform sampler2D behind,stamps;
+    uniform float roomCoverage;
     vec3 readStack(vec2 uv){
       vec4 stack=texture2D(behind,uv);
       float tau=stack.a/packing;
@@ -48,6 +49,15 @@ const optics=`
     #ifdef REAR
       if(abs(first-index)<.5)discard;
     #endif
+    float localDark=dark;
+    float waveGlow=0.;
+    if(themeSweep<.999){
+      float pos01=index/141.;
+      float ord=dark>.5?pos01:(1.-pos01);
+      float waveT=smoothstep(ord-.22,ord+.22,themeSweep*1.44-.22);
+      localDark=mix(themeFrom,dark,waveT);
+      waveGlow=pow(4.*waveT*(1.-waveT),1.35);
+    }
     vec3 n=normalize(norm),v=normalize(eye);
     float facing=clamp(dot(n,v),0.,1.);
     float fresnel=.035+.965*pow(1.-facing,5.);
@@ -96,8 +106,8 @@ const optics=`
     float keyLevel=smoothstep(-.12,1.16,light);
     vec3 pearl=mix(vec3(.264,.228,.201),vec3(.852,.798,.743),keyLevel);
     vec3 smoke=mix(vec3(.012,.026,.045),vec3(.103,.186,.265),keyLevel);
-    vec3 window=mix(vec3(1.,.966,.895),vec3(.18,.30,.405),dark);
-    vec3 color=mix(mix(pearl,smoke,dark),window,.15*cloud+.048*bevel);
+    vec3 window=mix(vec3(1.,.966,.895),vec3(.18,.30,.405),localDark);
+    vec3 color=mix(mix(pearl,smoke,localDark),window,.15*cloud+.048*bevel);
     float density=mix(.245,.231,farGate)*(1.-.28*cloud);
     float cap=1.-smoothstep(.0,.235,1.-abs(p.x));
     float groove=exp(-2.7*abs(rim.x-1.24))+.48*exp(-1.7*abs(rim.x-2.1));
@@ -111,7 +121,7 @@ const optics=`
     float crease=smoothstep(12.,30.,rel.z)*smoothstep(.38,1.,abs(transverse));
     float contact=exp(-.22*max(0.,edge))*(.24+.76*smoothstep(-25.,14.,rel.z));
     color*=1.-farGate*(.18*shade*grazing+.22*crease+.18*contact*shade);
-    color+=mix(vec3(.026,.013,.003),vec3(.004,.011,.019),dark)*farGate*arch;
+    color+=mix(vec3(.026,.013,.003),vec3(.004,.011,.019),localDark)*farGate*arch;
     float depth=min(2.15,density*path+farGate*.86*shade*side);
     float amount=level*(1.-rear*(1.-macro)*(.075+.54*(1.-farGate)));
     float optical=depth*amount;
@@ -133,7 +143,7 @@ const optics=`
       float polished=mix(.26,.105,farGate);
       result=mix(result,reflection,amount*min(.75,polished*fresnel+.036*bevel+.066*strip));
       result*=1.-farGate*amount*shade*(.018*side+.185*contact);
-      result+=vec3(.036,.029,.02)*farGate*amount*arch*strip*(1.-dark);
+      result+=vec3(.036,.029,.02)*farGate*amount*arch*strip*(1.-localDark);
       // Nickel seats, rolled rim and the three rows of the macro label.
       float pixel=max(.05,max(fwidth(pos.x),fwidth(pos.y)));
       float near=1.-smoothstep(.45,1.75,pixel);
@@ -142,8 +152,8 @@ const optics=`
       float seat=(1.-smoothstep(1.44,1.89,radius))*near;
       float lip=(1.-smoothstep(.05,.17+pixel,abs(edge-.98)))*near;
       float recess=exp(-5.*abs(radius-1.52))*near;
-      result+=amount*mix(1.,.19,dark)*(.054*lip+.115*seat*(.19+corner.y)-.096*recess);
-      result+=amount*farGate*dark*.024*(1.-smoothstep(.1,.95+min(1.7,pixel),edge));
+      result+=amount*mix(1.,.19,localDark)*(.054*lip+.115*seat*(.19+corner.y)-.096*recess);
+      result+=amount*farGate*localDark*.024*(1.-smoothstep(.1,.95+min(1.7,pixel),edge));
       vec2 tag=mix(pos.xy-vec2(34.,27.6),pos.xy*vec2(.534,1.298)-vec2(13.43,32.8),macro);
       vec2 label=tag*vec2(.119,.315);
       label.x*=sign(pos.z);
@@ -152,13 +162,24 @@ const optics=`
       stampUV.y=(stampUV.y+9.-mod(index,10.))*.1;
       vec3 ink=texture2D(stamps,stampUV).rgb;
       float print=(1.-smoothstep(5356.,5371.,frame))*smoothstep(1.2,1.75,mix(abs(pos.z),pos.z,macro));
-      result=mix(result,mix(ink,ink*vec3(.08,.152,.229),dark),plate*near*amount*print);
+      result=mix(result,mix(ink,ink*vec3(.08,.152,.229),localDark),plate*near*amount*print);
+      if(waveGlow>.001){
+        vec3 phaseTint=mix(vec3(1.,.64,.30),vec3(.38,.82,1.),dark);
+        result+=phaseTint*waveGlow*amount*(.32*fresnel+.26*bevel+.16*strip+.065);
+      }
       gl_FragColor=vec4(result,1.);
       #include <colorspace_fragment>
       float rlN=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
       float rlT=rlN*2.-1.;
       rlT=sign(rlT)*(1.-sqrt(1.-abs(rlT)));
       gl_FragColor.rgb=clamp(gl_FragColor.rgb+rlT*(.75/255.),0.,1.);
+      // A barely visible rear sleeve must not paint a solid room-coloured
+      // silhouette. Composite the stack over the last scene, premultiplied.
+      if(roomCoverage<1.){
+        float stackDepth=optical+texture2D(behind,uv).a/packing;
+        float opacity=1.-(1.-roomCoverage)*exp(-2.6*stackDepth)*(1.-plate*near*amount*print);
+        gl_FragColor*=opacity;
+      }
     #endif
   }`
 
@@ -188,7 +209,7 @@ export function createLoop(){
   geometry.setAttribute('reveal',new THREE.InstancedBufferAttribute(new Float32Array(LOOP_FILES),1))
   const glass=new THREE.ShaderMaterial({vertexShader,fragmentShader:optics,
     uniforms:{stamps:{value:null},nearest:{value:null},behind:{value:null},resolution:{value:new THREE.Vector2()},
-      room:{value:new THREE.Color()},frame:{value:0},spin:{value:0},packing:{value:1},dark:{value:0}}})
+      room:{value:new THREE.Color()},roomCoverage:{value:1},frame:{value:0},spin:{value:0},packing:{value:1},dark:{value:0},roomTheme:{value:0},themeFrom:{value:0},themeSweep:{value:1}}})
   const mesh=new THREE.InstancedMesh(geometry,glass,LOOP_FILES)
   mesh.frustumCulled=false
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage)
@@ -239,7 +260,7 @@ export class LoopGlass {
     this.nearest.setSize(1,1)
     this.behind.setSize(1,1)
   }
-  render(renderer:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.Camera,mesh:ReturnType<typeof createLoop>){
+  render(renderer:THREE.WebGLRenderer,scene:THREE.Scene,camera:THREE.Camera,mesh:ReturnType<typeof createLoop>,roomCoverage=1){
     const u=mesh.material.uniforms
     const {x,y}=renderer.getDrawingBufferSize(u.resolution.value)
     this.nearest.setSize(x,y)
@@ -247,7 +268,7 @@ export class LoopGlass {
     const previous=renderer.getRenderTarget(),background=scene.background,override=scene.overrideMaterial
     const alpha=renderer.getClearAlpha()
     renderer.getClearColor(this.saved)
-    u.room.value.setHex(0xede9e4).lerp(this.night,u.dark.value)
+    u.room.value.setHex(0xede9e4).lerp(this.night,u.roomTheme.value)
     try{
       scene.background=null
       renderer.setClearColor(0,0)
@@ -259,7 +280,10 @@ export class LoopGlass {
       renderer.render(scene,camera)
       renderer.setRenderTarget(previous)
       scene.overrideMaterial=null
-      scene.background=u.room.value
+      // The gaps between sleeves show the outgoing view until the bank fills the lens.
+      u.roomCoverage.value=roomCoverage
+      if(roomCoverage<1)renderer.setClearColor(u.room.value,roomCoverage)
+      else scene.background=u.room.value
       renderer.render(scene,camera)
     }finally{
       scene.overrideMaterial=override

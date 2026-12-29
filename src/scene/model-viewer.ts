@@ -5,8 +5,9 @@ import { themeEnvironment } from "./theme-material";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { createArchiveLighting } from "./archive-lighting";
 import { damp, layerTravel } from "./motion";
-import { OpticalStudy, type StudyMode } from "./optical-study";
+import { OpticalStudy, tableZoom, type StudyMode } from "./optical-study";
 import { StudyPassage, holdStudy, type ShelfView } from "./study-passage";
+import type { CassetteMechanism } from "./cassette-mechanism";
 import { LoopLabels } from "./loop-labels";
 import { ViewerCameraMotion } from "./viewer-camera";
 import { normalizeQuality, type RenderQuality } from "./render-quality";
@@ -36,6 +37,7 @@ const PARTS = [
 
 type ModelSource = {
   model: THREE.Group;
+  mechanism: CassetteMechanism;
   refreshLabel?: () => void;
   dispose: () => void;
   setClarity?: (value: number) => void;
@@ -52,6 +54,11 @@ type ModelSource = {
 };
 export class ModelViewer {
   private themeAmount = 0;
+  private themeFrom = 0;
+  private themeTarget = 0;
+  private themeElapsed = 10;
+  private themeDuration = 0.92;
+  private themeSweep = 1;
   private mechPlaying = false;
   private mechBands = quietBands();
   private accents = quietBands();
@@ -80,8 +87,20 @@ export class ModelViewer {
   }
   private mechAccent = "#c9621d";
   private aaStyle: "crisp" | "soft" = "crisp";
-  setTheme(value: number) {
-    this.themeAmount = value;
+  setTheme(value: number, immediate = false) {
+    const next = THREE.MathUtils.clamp(value, 0, 1);
+    if (immediate || this.reduced || !this.isOpen) {
+      this.themeAmount = this.themeFrom = this.themeTarget = next;
+      this.themeElapsed = 10;
+      this.themeSweep = 1;
+      return;
+    }
+    if (next === this.themeTarget) return;
+    this.themeFrom = this.themeAmount;
+    this.themeTarget = next;
+    this.themeElapsed = 0;
+    this.themeDuration = this.study.mode === "infinity" ? 0.62 : 0.82;
+    this.themeSweep = 0;
   }
   setAccentColor(hex: string) {
     if (hex) this.mechAccent = hex;
@@ -149,12 +168,15 @@ export class ModelViewer {
   private clarity = { value: 1, velocity: 0 };
   private targetClarity = 1;
   private lastTime = 0;
+  private compileDeadline = 0;
   private request = 0;
   private reduced = false;
   private motion: MotionPreferences = fullMotion();
   private loading = false;
   private closing = false;
   private passage?: StudyPassage;
+  get spindleShot(){return this.passage?.shot}
+  private spindleTarget=new THREE.Vector3();
   private origin?: ShelfView;
   private destination: ShelfView = "archive";
   private closeAfterStudy = false;
@@ -273,7 +295,7 @@ export class ModelViewer {
         this.onSound("tick");
       }
       if (action==="explode"||action==="assemble") {
-        this.pendingExplode=action==="explode" && this.study.mode!=="case" && !!this.passage;
+        this.pendingExplode=action==="explode" && this.study.mode!=="case" && (!!this.passage || (this.study.mode==="infinity" && this.motion.surfaceTransitions));
         this.showStudy("case");
         if(this.pendingExplode)return;
       }
@@ -421,6 +443,7 @@ export class ModelViewer {
   }
 
   private clearPassage() {
+    this.compileDeadline = 0;
     this.passage?.dispose();
     this.passage = undefined;
   }
@@ -453,7 +476,7 @@ export class ModelViewer {
   }
 
   private advancePassage(dt:number) {
-    if (this.passage?.frame(dt)) {
+    if (this.passage?.frame(dt,this.study.rewindStart)) {
       this.clearPassage();
       if (this.closeAfterStudy) {
         this.closeAfterStudy = false;
@@ -462,6 +485,12 @@ export class ModelViewer {
         this.finishClose();
         return;
       } else if (this.root.dataset.transition === "opening") this.covered();
+    }
+    const transfer=this.passage?.transfer;
+    if(transfer&&this.study.mode==="infinity"){
+      const next=this.requestedStudy;
+      this.selectStudy(transfer,true);
+      this.requestedStudy=next;
     }
     // Collapse rapid mode changes to the last choice without ever flashing
     // the intermediate 360-degree model.
@@ -523,6 +552,11 @@ export class ModelViewer {
   private selectStudy(mode: StudyMode, initial = false) {
     const from = this.study.mode;
     this.requestedStudy = mode;
+    if(!initial && from==="infinity" && mode!==from && this.motion.surfaceTransitions){
+      this.clearPassage();
+      this.passage=new StudyPassage(this.root,from,mode);
+      return;
+    }
     if (!initial && this.motion.surfaceTransitions && from !== mode) {
       this.clearPassage();
       // WebGL clears its default buffer after composition. Redraw and copy
@@ -541,15 +575,38 @@ export class ModelViewer {
     this.setExploded(false);
     this.spread.value=this.spread.velocity=0;
     this.root.dataset.study=mode;
-    this.source?.model.traverse(child=>{
-      if(child.userData.probe)child.visible=mode!=="optics";
-    });
     this.controls.minDistance=mode==="infinity"?1.15:5
     if (from==="infinity" && mode==="optics") this.resetView(false);
+    // Start on the optical plane instead of flying in from the exploded
+    // viewer's distant reset position while the entrance lens pulls out.
+    if (mode==="optics") {
+      this.controls.target.set(0,0,0);
+      this.controlCamera.position.set(0,0,10);
+      this.controls.update();
+      this.cameraMotion.snap(this.controlCamera,this.controls.target);
+    }
     this.study.select(mode,this.controlCamera,this.controls.target,this.reduced);
     if(mode==="infinity"){
       this.study.prepareLoop(this.renderer,this.camera);
       this.cameraMotion.snap(this.controlCamera,this.controls.target);
+    }
+    // Only wait when the live rack or an outgoing plate covers the canvas.
+    // Direct startup and reduced-motion switches need an immediate first draw.
+    if (mode !== "case" && (this.passage || (initial && this.origin && this.motion.surfaceTransitions))
+        && this.renderer.extensions.has("KHR_parallel_shader_compile")) {
+      if (mode === "optics") {
+        const target = this.renderer.getRenderTarget();
+        try {
+          if (this.quality.antialias === "smaa")
+            this.renderer.setRenderTarget(this.pipeline.composer.readBuffer);
+          this.renderer.compile(this.study.grid, this.camera, this.scene);
+          for (const id of ["optical-core", "optical-lenses"])
+            this.renderer.compile(this.groups.get(id)!, this.camera, this.scene);
+        } finally {
+          this.renderer.setRenderTarget(target);
+        }
+      }
+      this.compileDeadline = performance.now() + 1200;
     }
     for (const b of this.root.querySelectorAll<HTMLElement>(".viewer-studies button"))
       b.setAttribute("aria-pressed",String(b.dataset.viewer===mode));
@@ -742,16 +799,40 @@ export class ModelViewer {
 
   update(time: number) {
     if (!this.isOpen || this.contextLost) return;
+    if (this.loading && this.origin) return;
+    // Poll on active frames only. No pending callback can outlive the viewer.
+    if (this.compileDeadline) {
+      if (this.passage && !this.closing && performance.now() < this.compileDeadline &&
+          this.renderer.info.programs?.some(program => program.isReady?.() === false)) {
+        this.lastTime = time;
+        return;
+      }
+      this.compileDeadline = 0;
+    }
+    const dt = Math.max(0,Math.min(this.lastTime ? time - this.lastTime : 1 / 60, 0.05));
+    this.lastTime = time;
+    if (this.themeElapsed < this.themeDuration) {
+      this.themeElapsed = Math.min(this.themeDuration, this.themeElapsed + dt);
+      const u = this.themeElapsed / this.themeDuration;
+      const eased = u * u * u * (u * (u * 6 - 15) + 10);
+      this.themeAmount = THREE.MathUtils.lerp(this.themeFrom, this.themeTarget, eased);
+      this.themeSweep = eased;
+    } else {
+      this.themeAmount = this.themeTarget;
+      this.themeSweep = 1;
+    }
     themeEnvironment(this.scene, this.renderer, this.themeAmount);
 
     this.source?.model.traverse((child) => {
       if (child.userData.themeAmount)
         child.userData.themeAmount.value = this.themeAmount;
     });
-    const dt = Math.max(0,Math.min(this.lastTime ? time - this.lastTime : 1 / 60, 0.05));
-    this.lastTime = time;
     this.advancePassage(dt);
-    if (!this.isOpen) return;
+    // Finishing a passage can immediately start another queued study.
+    if (!this.isOpen || this.compileDeadline) return;
+    const taking=this.passage?.fromLoop && this.study.mode==="infinity";
+    const shot=taking ? undefined : this.spindleShot;
+    if(shot)shot.mechanism=this.source?.mechanism;
     if (this.source) {
       damp(this.clarity, this.targetClarity, 8, dt);
       if (
@@ -781,7 +862,7 @@ export class ModelViewer {
         const isCore=part.id==="optical-core" || part.id==="optical-lenses";
         const exposed=this.study.mode==="optics";
         group.visible=this.study.mode==="case" || (exposed && isCore);
-        group.scale.z=exposed ? 2.15 : 1;
+        group.scale.z=exposed ? 2-(shot?.lock??0) : 1;
         group.position.z=layerTravel(this.spread.value,part.depth);
       }
       const optics=this.study.mode==="optics";
@@ -796,8 +877,15 @@ export class ModelViewer {
         this.ringIdle,
       );
     }
-    this.study.update(dt,this.controlCamera,this.controls.target,this.themeAmount,this.reduced,
-      this.infinityRhythm ? this.accents : undefined);
+    // Start the study's lead-in with the face turn. Its first tilt then
+    // overlaps the end of the dolly, without a stationary beat in between.
+    const retracing=this.passage?.incoming!==undefined && this.passage.reversing;
+    const studyDelta=shot ? dt*(this.closing ? 1-shot.lock : shot.face) : retracing ? -dt : dt;
+    const open=this.study.mode==="optics" ? 1-(shot?.lock??0) : 0;
+    this.study.update(studyDelta,this.controlCamera,this.controls.target,this.themeAmount,this.reduced,
+      this.infinityRhythm ? this.accents : undefined,open,taking ? this.passage!.take : 0,
+      this.themeTarget,this.themeFrom,this.themeSweep);
+    this.source?.mechanism.setExposure(open,open*this.study.inclination);
     this.root.classList.toggle("crossing",this.study.crossing);
     this.controls.update();
     this.cameraMotion.update(
@@ -831,14 +919,28 @@ export class ModelViewer {
       }
     }
     const portrait = this.camera.aspect < .85;
-    const zoom = (portrait && this.study.mode==="case"
+    let zoom = (portrait && this.study.mode==="case"
       ? Math.min(1.15, this.camera.aspect / 0.85) /
         (1 + 0.08 * this.spread.value)
-      : 1) * (this.passage?.zoom ?? 1);
-    if (this.passage) this.camera.rotateZ(this.passage.roll);
+      : this.study.mode==="optics" ? tableZoom(this.camera.fov,this.camera.aspect) : 1) * (this.passage?.zoom ?? 1);
+    if (shot) {
+      // Undo the rotating stage in camera space, including a user's
+      // arbitrary orbit on return. Never write this pose to OrbitControls.
+      const c=this.camera, k=shot.lock;
+      const radius=c.position.distanceTo(this.cameraMotion.focus);
+      const distance=THREE.MathUtils.lerp(radius,shot.distance,k);
+      const span=THREE.MathUtils.lerp(2*radius*Math.tan(THREE.MathUtils.degToRad(c.fov/2))/zoom,shot.span,k);
+      const target=this.spindleTarget.set(0,shot.aimY,0).applyQuaternion(this.scene.quaternion);
+      c.quaternion.slerp(this.scene.quaternion,k);
+      c.position.copy(this.cameraMotion.focus).lerp(target,k);
+      c.translateZ(distance);
+      zoom=2*distance*Math.tan(THREE.MathUtils.degToRad(c.fov/2))/span;
+    } else if (this.passage) {
+      this.camera.rotateZ(this.passage.roll);
+    }
     if (this.camera.zoom !== zoom) {
       this.camera.zoom = zoom;
-      this.controlCamera.zoom = zoom;
+      this.controlCamera.zoom = shot ? 1 : zoom;
       this.camera.updateProjectionMatrix();
       this.controlCamera.updateProjectionMatrix();
     }
@@ -849,15 +951,16 @@ export class ModelViewer {
     fog.near = Math.max(0, objectDistance - 1);
     fog.far = objectDistance + 12;
     this.draw();
-    if(this.loopLabels && this.study.crossing && !this.closing){
+    if(this.loopLabels && this.study.crossing && (!this.closing||taking)){
       this.labels??=new LoopLabels(this.root);
-      this.labels.update(this.study,dt,this.reduced,this.labelMarginLeft,this.labelMarginRight);
+      this.labels.update(this.study,dt,this.reduced,this.labelMarginLeft,this.labelMarginRight,
+        taking ? 1-THREE.MathUtils.smoothstep(this.passage!.take,0,.35) : 1);
     }else this.labels?.reset();
   }
 
   private draw() {
     if(this.study.mode==="infinity"){
-      this.study.renderLoop(this.renderer,this.camera);
+      this.study.renderLoop(this.renderer,this.camera,this.passage?.take,this.spindleShot,this.passage?.incoming);
       return;
     }
     this.pipeline.diffusion.enabled=false;

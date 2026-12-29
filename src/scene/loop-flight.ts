@@ -1,6 +1,7 @@
 // Endless records. Real-time adaptation of LBEILC's helical, rail, dolly,
 // serials and extraction algorithms (MIT, see THIRD_PARTY_NOTICES.md).
 import * as THREE from 'three'
+import type {SpindleShot} from './study-passage'
 
 export const LOOP_FILES=142, START=5286, STOP=5416
 const tau=2*Math.PI, rad=tau/360, {sin,cos,sqrt,min,max}=Math
@@ -241,6 +242,68 @@ export class LoopFlight {
   private lens=0
   private sx=0
   private sy=0
+  private neutral=new THREE.Quaternion()
+  private face=new THREE.Quaternion(1,0,0,0)
+  private eye=new V(0,0,16)
+
+  // Only the projected camera returns from a user's orbit. Leave navigation
+  // and the live entrance lens intact. The rack reaches the lens at 5321.
+  extract(loop:THREE.InstancedMesh,t:number,shot?:SpindleShot){
+    if(!shot||t<=0)return
+    const camera=this.camera
+    const home=THREE.MathUtils.smootherstep(t,0,.38)
+    camera.position.lerp(this.eye,home)
+    camera.quaternion.slerp(this.neutral,home)
+    if(t<=.515)return
+
+    // Leaf 110 is on the near rail of the original rising bank. Slip this
+    // one file out along its short axis before turning towards the lens.
+    const index=110,pose=this.pose
+    loop.getMatrixAt(index,matrix)
+    matrix.decompose(pose.position,pose.quaternion,pose.scale)
+    const slide=THREE.MathUtils.smootherstep(t,.535,.91)
+    const turn=THREE.MathUtils.smootherstep(t,.615,.925)
+    const follow=THREE.MathUtils.smootherstep(t,.515,.91)
+    const m=camera.projectionMatrix.elements
+    const d0=this.eye.z-pose.position.z
+    const x=m[0]*pose.position.x/d0-m[8],y=m[5]*pose.position.y/d0-m[9]
+    pose.position.x+=6.8*slide
+    pose.position.y+=1.7*slide+.42*sin(Math.PI*slide)
+    pose.position.z+=.72*slide
+    q.setFromAxisAngle(axis.set(0,0,1),shot.bank).multiply(this.face)
+    pose.quaternion.slerp(q,turn)
+    pose.scale.lerp(u.set(5/96.8,3.7/69.1,.33/3.59),THREE.MathUtils.smootherstep(t,.73,.925))
+    pose.updateMatrix()
+    loop.setMatrixAt(index,pose.matrix)
+
+    // Follow the moving centre continuously. By the overlap both cameras
+    // see the same cassette, at the same distance, angle and image scale.
+    const ox=m[8]*(1-follow),oy=m[9]*(1-follow)
+    const distance=lerp(d0,shot.distance,follow)
+    const span=lerp(2*d0/m[5],shot.span,follow)
+      +.30*sin(Math.PI*THREE.MathUtils.smootherstep(t,.68,.925))
+    // Track the centre in film coordinates. Interpolating world positions
+    // alone throws the top corner out of frame during the banking turn.
+    const arc=sin(Math.PI*follow)
+    const cx=(x+m[8])*(1-follow)+.20*arc
+    const cy=(y+m[9])*(1-follow)+.065*arc
+    camera.position.set(pose.position.x-cx*span*camera.aspect/2,
+      pose.position.y-cy*span/2+shot.aimY*follow,pose.position.z+distance)
+    camera.fov=2*Math.atan(span/(2*distance))/rad
+    camera.updateProjectionMatrix()
+    m[8]=ox;m[9]=oy
+    camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert()
+    const levels=loop.geometry.getAttribute('reveal') as THREE.InstancedBufferAttribute
+    const release=THREE.MathUtils.smootherstep(t,.69,.89)
+    const rearRelease=THREE.MathUtils.smootherstep(t,.57,.75)
+    for(let j=0;j<loop.count;j++){
+      if(j===index)continue
+      const rear=j>=38&&j<=86
+      levels.setX(j,levels.getX(j)*(1-(rear?rearRelease:release)))
+    }
+    levels.needsUpdate=true
+    loop.instanceMatrix.needsUpdate=true
+  }
   update(loop:THREE.InstancedMesh,f:number,spin:number,music?:{low:number,mid:number,high:number}){
     cameraRig(f)
     if(f<5342)curve(lensKeys,f,focus)

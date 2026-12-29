@@ -47,7 +47,7 @@ export class LoopLabels {
     this.elapsed=0
     this.layer.style.display='none'
   }
-  update(study:OpticalStudy,dt:number,reduced:boolean,leftMargin:number,rightMargin:number){
+  update(study:OpticalStudy,dt:number,reduced:boolean,leftMargin:number,rightMargin:number,opacity=1){
     this.elapsed=reduced?3:(this.elapsed+dt)%35
     const innerWidth=this.root.clientWidth,innerHeight=this.root.clientHeight
     if(!innerHeight)return
@@ -55,6 +55,7 @@ export class LoopLabels {
     if(!scale)return
     const w=innerWidth/scale,h=innerHeight/scale
     this.layer.style.display=''
+    this.layer.style.opacity=opacity<1 ? String(opacity) : ''
     const box='0 0 '+w+' '+h
     if(this.layer.getAttribute('viewBox')!==box)this.layer.setAttribute('viewBox',box)
     for(let i=0;i<sections.length;i++){

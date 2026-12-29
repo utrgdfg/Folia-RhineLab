@@ -9,6 +9,7 @@ import {SpectrumEnvelope,ShelfSpectrum} from './scene/archive-play-motion'
 import {profileChange} from './scene/profile'
 import {fullMotion,reducedMotion} from './scene/motion-preferences'
 import {qualityPresets} from './scene/render-quality'
+import {createThemeSweep} from './theme-transition'
 import {ModelViewer} from './scene/model-viewer'
 import {InspectionOverlay} from './inspection-overlay'
 import {DocumentDecryption} from './document-decryption'
@@ -432,6 +433,7 @@ export async function start(root,f,signal,prefs){
   let scanPlayed=false,decryptPending=false
   if(signal.aborted) return
 
+  const themeSweep=createThemeSweep(lab)
   let frame=0,last=0,tick=0,ready=false,viewer,observer,scene,timeout,refreshTimer,hudTimer,omniTimer,omniAbort,omniReqId=0,artTimer
   let selected=0,snapshot={items:[],currentIndex:-1},detail=false,mode='',searchTab='queue',omniProvider=''
   let openPopover='',lines=[],line=-1,boot,bootStart=0,arrivalTime=-1,entryTarget=null,previousSong,nowIndex=-1,stageScale=1
@@ -486,7 +488,7 @@ export async function start(root,f,signal,prefs){
     sound.close()
     cancelLibraryRead()
     playRequest?.abort()
-    viewer?.dispose();scan.dispose();scene?.dispose()
+    themeSweep.dispose();viewer?.dispose();scan.dispose();scene?.dispose()
   },{once:true})
   const signals=await probeAudioSignals(f)
   if(signal.aborted) return
@@ -1839,13 +1841,15 @@ export async function start(root,f,signal,prefs){
     message('已取消此曲的专属音效记忆',1800)
   })
 
-  function theme(){
+  function theme(animate=false){
+    if(animate && !reduced && ready && !boot)themeSweep.trigger(prefs.dark,viewer?.isOpen && viewer.activeStudy==='infinity' ? .62 : .94)
+    else themeSweep.clear()
     root.host.style.background=prefs.dark?'#0d151f':'#eeebe6'
     lab.classList.toggle('night',prefs.dark);host.classList.toggle('is-dark',prefs.dark)
     text('#theme .theme-label',prefs.dark?'亮色':'暗色');scene?.setTheme(prefs.dark,reduced);viewer?.setTheme(+prefs.dark)
     applyMoodAndVaultUI()
   }
-  click('theme',()=>{prefs.dark=!prefs.dark;vault.savePrefs(prefs);theme()})
+  click('theme',()=>{prefs.dark=!prefs.dark;vault.savePrefs(prefs);theme(true)})
   lab.dataset.font=prefs.typeface||'lab'
   lab.dataset.ui=prefs.uiStyle==='card'?'card':'pv'
   syncPrefButtons()
@@ -2134,6 +2138,7 @@ export async function start(root,f,signal,prefs){
     }
     const t=ms/1000,dt=Math.max(0,Math.min(.1,last?t-last:.016))
     last=t
+    themeSweep.update(dt)
     if(ms>tick){
       try{playing=sync()}catch(e){f.log.error('RhineLab sync',String(e))}
       tick=ms+180
@@ -2188,7 +2193,7 @@ export async function start(root,f,signal,prefs){
         viewer.setPlaybackState(active,bands,shelf.bands,prefs.loopRhythm&&!reduced,prefs.ringIdle)
         viewer.update(t)
       }
-      if(!boot && ready && (!viewer?.isOpen || viewer.root.dataset.transition!=='open')){
+      if(!boot && ready && (!viewer?.isOpen || viewer.spindleShot || viewer.root.dataset.transition!=='open')){
         if(lostScene||scene?.isContextLost){
           scheduleRecover(0)
           frame=requestAnimationFrame(animate)
@@ -2220,7 +2225,7 @@ export async function start(root,f,signal,prefs){
         const keepArt=film&&!detail&&prefs.keepIdleCovers===true
         scene.setShowMusic(showPrint&&!film,showPrint&&(!film||keepArt))
         advanceExchange(dt)
-        scene.update(t)
+        scene.update(t,undefined,viewer?.spindleShot)
         const returning=!detail && scene.profileReturning
         if(returning){
           const cue=scene.profileCue
@@ -2452,6 +2457,7 @@ export async function start(root,f,signal,prefs){
   function suspend(){
     if(signal.aborted||suspended) return
     suspended=true
+    themeSweep.clear()
     endExchange()
     playRequest?.abort()
     cancelLibraryRead()
