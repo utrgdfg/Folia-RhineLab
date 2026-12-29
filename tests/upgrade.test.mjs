@@ -259,6 +259,39 @@ test('切页临时缩放不缩小绘图缓冲，正常放大仍服从设备与�
   assert.ok(capped.limited&&capped.width*capped.height<=921600&&capped.ratio>0)
 })
 
+test('滚轮首格保留动画，连续、多格滚动暂缓重绘，间隔后重新单步',()=>{
+  const {ArchiveScene}=sceneModule('scene')
+  const scene=Object.assign(Object.create(ArchiveScene.prototype),{wheelUntil:0})
+  scene.noteWheel(400,1)
+  assert.equal(scene.isGliding,false)
+  scene.noteWheel(526,1)
+  assert.equal(scene.isGliding,true)
+  scene.noteWheel(655,1)
+  assert.equal(scene.isGliding,true)
+  scene.noteWheel(1000,1)
+  assert.equal(scene.isGliding,false)
+  scene.noteWheel(1400,3)
+  assert.equal(scene.isGliding,true)
+  scene.noteWheel(1700,1)
+  scene.dragTrack={lane:1,row:3}
+  assert.equal(scene.isGliding,true)
+})
+
+test('返回档案墙时先放平旧卡，清理归位副本且重复准备不重复释放',()=>{
+  const {ArchiveScene}=sceneModule('scene')
+  const removed=[],disposed=[]
+  const scene=Object.assign(Object.create(ArchiveScene.prototype),{
+    lift:{value:2,velocity:1},outgoing:[{group:1},{group:2}],
+    scene:{remove:g=>removed.push(g)},appearance:{dispose:g=>disposed.push(g)}
+  })
+  scene.prepareArrival()
+  scene.prepareArrival()
+  assert.deepEqual(scene.lift,{value:0,velocity:0})
+  assert.deepEqual(scene.outgoing,[])
+  assert.deepEqual(removed,[1,2])
+  assert.deepEqual(disposed,[1,2])
+})
+
 test('解除挂起时仅查看器被打断的封面需要立即续载',()=>{
   const {ArchiveScene}=sceneModule('scene')
   let loads=0
@@ -280,16 +313,20 @@ test('解除挂起时仅查看器被打断的封面需要立即续载',()=>{
 
 test('切回只在两次全黑后重建，单帧黑、暂停和 GPU 等待超时均释放探测资源',()=>{
   const {ArchiveScene}=sceneModule('scene')
-  let dark=true,waiting=false,recoveries=0,reads=0,buffers=0,fences=0
+  let dark=true,waiting=false,recoveries=0,reads=0,queries=0
   const gl={
     drawingBufferWidth:1920,drawingBufferHeight:987,isContextLost:()=>false,
-    createBuffer(){buffers++;return {}},deleteBuffer(){buffers--},
-    fenceSync(){fences++;return {}},deleteSync(){fences--},
-    bindBuffer(){},bufferData(){},readPixels(){reads++},
-    TIMEOUT_EXPIRED:1,WAIT_FAILED:2,clientWaitSync:()=>waiting?1:0,
-    getBufferSubData(_,offset,pixels){pixels[3]=255;if(!dark)pixels[9]=1}
+    createQuery(){queries++;return {}},deleteQuery(){queries--},
+    QUERY_RESULT_AVAILABLE:1,QUERY_RESULT:2,
+    getQueryParameter(query,param){
+      if(param===this.QUERY_RESULT_AVAILABLE)return !waiting
+      assert.equal(param,this.QUERY_RESULT)
+      assert.equal(waiting,false)
+      return reads<=2 ? !dark : Number(!dark)
+    }
   }
   const scene=Object.assign(Object.create(ArchiveScene.prototype),{
+    returnSampler:{width:1920,draw(){reads++}},
     renderer:{getContext:()=>gl},renderState:{invalidate(){}},resize(){},invalidate(){},
     cancelPointer(){},abortCover(){},onBlankReturn(){recoveries++}
   })
@@ -299,18 +336,18 @@ test('切回只在两次全黑后重建，单帧黑、暂停和 GPU 等待超时
   assert.equal(recoveries,0)
   dark=false
   draw();draw();draw()
-  assert.deepEqual([recoveries,reads,buffers,fences],[0,6,0,0])
+  assert.deepEqual([recoveries,reads,queries],[0,2,0])
   dark=true
   scene.checkAfterReturn()
   draw();draw();draw();draw();draw()
-  assert.deepEqual([recoveries,reads,buffers,fences],[1,12,0,0])
+  assert.deepEqual([recoveries,reads,queries],[1,4,0])
   scene.checkAfterReturn()
   draw();scene.setPaused(true)
-  assert.deepEqual([buffers,fences],[0,0])
+  assert.equal(queries,0)
   waiting=true
   scene.setPaused(false)
   for(let n=0;n<40;n++)draw()
-  assert.deepEqual([recoveries,reads,buffers,fences,scene.returnChecks],[1,18,0,0,0])
+  assert.deepEqual([recoveries,reads,queries,scene.returnChecks],[1,6,0,0])
 })
 
 test('四套玻璃参数同时作用于阵列和聚焦材质，反复切换无累计偏移',()=>{
@@ -821,12 +858,11 @@ test('薄膜随选中和归位卡交接，详情展开后恢复机芯背板',()=
   app.dispose(group);mesh.dispose();mesh.geometry.dispose();app.disposeSources();rig.texture.dispose()
 })
 
-test('PV 曲目信息保留定位方块和横线，避免裁切局部雾层',()=>{
+test('PV 仅保留编号两侧定位方块和横线，卡片上方无多余标记或局部雾层',()=>{
   const css=readFileSync(new URL('../src/terminal.css',import.meta.url),'utf8')
   assert.doesNotMatch(css,/\.pv-focus::?before\b/)
-  // All columns now use the actual number row as their containing block.
-  assert.match(css,/\.pv-file-prefix::?before\s*\{[^}]*top:0;bottom:0[^}]*linear-gradient/)
-  assert.match(css,/\.pv-file-prefix::?after\s*\{[^}]*top:0;bottom:0[^}]*linear-gradient/)
+  assert.doesNotMatch(css,/\.pv-file-prefix::?(before|after)\b/)
+  assert.match(css,/\.pv-file-row::?before,.*\.pv-file-row::?after\s*\{[^}]*top:0;bottom:0[^}]*linear-gradient/)
   assert.doesNotMatch(css,/\.pv-focus::?after\b/)
   assert.match(css,/\.pv-rule span\s*\{/)
 })
@@ -993,4 +1029,121 @@ test('themeSweepState 亮暗双向扫光方向相反、首尾淡出归零、回�
   assert.equal(l0.beamX, 126)
   assert.equal(l1.beamX, -26)
   assert.ok(lMid.echoX > lMid.beamX, 'echo lags behind beam when sweeping right-to-left')
+})
+
+test('TerminalSound suspend 保留上下文，且首次 tick 异步预热不阻塞输入帧', async () => {
+  const prevAC = globalThis.AudioContext
+  let created = 0, suspended = 0
+  globalThis.AudioContext = class FakeAudioContext {
+    constructor() {
+      created++
+      this.state = 'running'
+      this.sampleRate = 48000
+      this.currentTime = 0
+      this.destination = {}
+    }
+    createGain() { return { gain: { value: 1, setTargetAtTime() {} }, connect() { return this } } }
+    createBuffer(_ch, len) { return { getChannelData: () => new Float32Array(len) } }
+    suspend() { suspended++; this.state = 'suspended'; return Promise.resolve() }
+    resume() { this.state = 'running'; return Promise.resolve() }
+    close() { return Promise.resolve() }
+  }
+  try {
+    const sound = new TerminalSound({ sound: true, soundVolume: 0.5 }, { getVolume: () => ({ volume: 0.8, muted: false }) }, false)
+    sound.play('tick')
+    assert.equal(created, 0, 'tick 不应在无上下文时同步创建 AudioContext')
+    assert.ok(sound.warmTimer, 'tick 应调度延迟异步预热')
+    sound.warm()
+    assert.equal(created, 1, '空闲预热后应建立 AudioContext')
+    const kept = sound.audioContext
+    sound.suspend()
+    assert.equal(suspended, 1)
+    assert.equal(sound.audioContext, kept, 'suspend 应保留上下文避免返回后再卡 48ms')
+    sound.close()
+    assert.equal(sound.audioContext, null)
+  } finally {
+    globalThis.AudioContext = prevAC
+  }
+})
+
+test('ArchiveScene.noteStep 识别长按与连按滑行态并在空闲后恢复', () => {
+  const { ArchiveScene } = sceneModule('scene')
+  const scene = Object.assign(Object.create(ArchiveScene.prototype), {
+    wheelUntil: 0, wheelBurst: false, keyUntil: 0, keyBurst: false,
+  })
+  scene.noteStep(false, 1000)
+  assert.equal(scene.isGliding, false)
+  scene.noteStep(false, 1120)
+  assert.equal(scene.isGliding, true)
+  scene.noteStep(false, 2000)
+  assert.equal(scene.isGliding, false)
+  scene.noteStep(true, 2000)
+  assert.equal(scene.isGliding, true)
+})
+
+test('SpineAtlas 分批上传只标记已上传槽位并保留 textureDirty 直到全部传完', () => {
+  const vm = require('node:vm')
+  const { buildSync } = require('esbuild')
+  const { fileURLToPath } = require('node:url')
+  const out = buildSync({
+    entryPoints: [fileURLToPath(new URL('../src/scene/spines.ts', import.meta.url))],
+    bundle: true, format: 'cjs', platform: 'node', write: false, external: ['three'],
+  }).outputFiles[0].text
+  const mod = { exports: {} }
+  let fakeNow = 1000
+  vm.runInNewContext(out, {
+    module: mod, exports: mod.exports, require,
+    performance: { now: () => fakeNow },
+    document: { createElement: () => ({ width: 0, height: 0, getContext: () => ({}) }) },
+  })
+  const { SpineAtlas } = mod.exports
+  let mipmaps = 0, subImages = 0
+  const texHandle = {}
+  const gl = {
+    TEXTURE0: 0, TEXTURE_2D: 1, RGBA: 2, UNSIGNED_BYTE: 3,
+    UNPACK_FLIP_Y_WEBGL: 4, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 5, UNPACK_ALIGNMENT: 6,
+    pixelStorei() {},
+    texSubImage2D() { subImages++ },
+    generateMipmap() { mipmaps++ },
+  }
+  const cache = new Map()
+  for (let i = 0; i < 14; i++) {
+    cache.set(String(i), {
+      id: String(i), slot: i, title: 'T' + i, url: '',
+      textDrawn: true, coverDrawn: false, uploaded: false, coverUploaded: false,
+    })
+  }
+  const fakeTexture = { version: 7, needsUpdate: false }
+  const renderer = {
+    capabilities: { isWebGL2: true, maxTextureSize: 8192 },
+    properties: { get: () => ({ __webglTexture: texHandle, __version: 7 }) },
+    state: { activeTexture() {}, bindTexture() {}, unbindTexture() {} },
+    getContext: () => gl,
+  }
+  const atlas = Object.assign(Object.create(SpineAtlas.prototype), {
+    texture: fakeTexture,
+    ctx: { getImageData: (_x, _y, w, h) => ({ data: new Uint8Array(w * h * 4) }) },
+    cache,
+    requests: new Map(),
+    pendingCovers: [],
+    textureDirty: true,
+    urgentUpload: false,
+    revision: 0,
+    lastUpload: 0,
+  })
+  const first = atlas.flushTexture(renderer, false, true, true, false)
+  assert.equal(first, true)
+  const uploadedAfterFirst = [...cache.values()].filter(t => t.uploaded).length
+  assert.equal(uploadedAfterFirst, 10, '快滑单批最多上传 10 个槽位')
+  assert.equal(atlas.textureDirty, true, '尚有未上传槽位时应保持 textureDirty=true')
+  assert.equal(mipmaps, 1)
+  assert.ok(subImages > 0)
+
+  fakeNow += 200
+  const second = atlas.flushTexture(renderer, false, true, true, false)
+  assert.equal(second, true)
+  const uploadedAfterSecond = [...cache.values()].filter(t => t.uploaded).length
+  assert.equal(uploadedAfterSecond, 14, '第二批应上传剩余 4 个槽位')
+  assert.equal(atlas.textureDirty, false, '全部上传完毕后应清除 textureDirty')
+  assert.equal(mipmaps, 2)
 })

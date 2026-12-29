@@ -16,6 +16,7 @@ export class TerminalSound {
     this.playback=playback
     this.reduced=reduced
     this.lastTick=-Infinity
+    this.warmTimer=0
   }
   level(volume){
     if(!this.prefs.sound || this.reduced || this.paused || globalThis.document?.hidden)return 0
@@ -32,6 +33,8 @@ export class TerminalSound {
     } catch { this.close() }
   }
   close(){
+    clearTimeout(this.warmTimer)
+    this.warmTimer=0
     const ctx=this.audioContext
     this.audioContext=this.bus=this.noise=null
     if(ctx){
@@ -39,19 +42,51 @@ export class TerminalSound {
       try {ctx.close().catch(()=>{})} catch {}
     }
   }
+  suspend(){
+    clearTimeout(this.warmTimer)
+    this.warmTimer=0
+    const ctx=this.audioContext
+    if(ctx && typeof ctx.suspend==='function'){
+      try {ctx.suspend().catch(()=>{})} catch {}
+    }
+  }
+  ensureContext(){
+    if(this.audioContext)return this.audioContext
+    if(!globalThis.AudioContext || globalThis.navigator?.userActivation?.hasBeenActive===false)return null
+    const ctx=this.audioContext=new AudioContext({latencyHint:'interactive'})
+    this.bus=ctx.createGain()
+    this.bus.gain.value=this.level()
+    this.bus.connect(ctx.destination)
+    this.noise=ctx.createBuffer(1,Math.ceil(ctx.sampleRate*.04),ctx.sampleRate)
+    const a=this.noise.getChannelData(0)
+    for(let i=0;i<a.length;i++)a[i]=(Math.random()*2-1)*(1-i/a.length)**3
+    return ctx
+  }
+  warm(){
+    try {
+      if(this.level()<=0 || this.audioContext)return
+      this.ensureContext()
+    } catch { this.close() }
+  }
   play(name){
     try {
       const gain=this.level()
       if(!gain||!cues[name]||!globalThis.AudioContext)return
       if(!this.audioContext){
-        if(globalThis.navigator?.userActivation?.hasBeenActive===false)return
-        const ctx=this.audioContext=new AudioContext({latencyHint:'interactive'})
-        this.bus=ctx.createGain()
-        this.bus.gain.value=gain
-        this.bus.connect(ctx.destination)
-        this.noise=ctx.createBuffer(1,Math.ceil(ctx.sampleRate*.04),ctx.sampleRate)
-        const a=this.noise.getChannelData(0)
-        for(let i=0;i<a.length;i++)a[i]=(Math.random()*2-1)*(1-i/a.length)**3
+        if(name==='tick'){
+          // Defer Windows AudioContext initialization until scrolling/stepping settles
+          // so the 45-50ms synchronous device open never stalls an active glide frame.
+          if(globalThis.navigator?.userActivation?.hasBeenActive===false)return
+          clearTimeout(this.warmTimer)
+          this.warmTimer=setTimeout(()=>{
+            this.warmTimer=0
+            if(typeof globalThis.requestIdleCallback==='function'){
+              globalThis.requestIdleCallback(()=>this.warm(),{timeout:500})
+            }else this.warm()
+          },420)
+          return
+        }
+        if(!this.ensureContext())return
       }
       const ctx=this.audioContext,t=ctx.currentTime
       if(ctx.state==='suspended'){

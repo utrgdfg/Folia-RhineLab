@@ -62,6 +62,24 @@ async function check(){
     assert.equal(await page.evaluate(()=>q('[data-pref="logoPreset"][data-value="original"]')===null),true)
     await page.evaluate(async()=>{
       window.before=archive()
+      const gl=before.getContext('webgl2')
+      const copy=gl.copyTexSubImage2D.bind(gl),result=gl.getQueryParameter.bind(gl)
+      const read=gl.getBufferSubData.bind(gl)
+      window.probe={black:0,results:[],reads:0}
+      gl.getBufferSubData=(...args)=>{probe.reads++;return read(...args)}
+      gl.getQueryParameter=(query,param)=>{
+        const value=result(query,param)
+        if(param===gl.QUERY_RESULT)probe.results.push(Boolean(value))
+        return value
+      }
+      gl.copyTexSubImage2D=(...args)=>{
+        // Black out only the sampled scanline's source frame, not the next draw.
+        if(probe.black && args[6]===gl.drawingBufferWidth && args[7]===1){
+          gl.clearBufferfv(gl.COLOR,0,new Float32Array([0,0,0,1]))
+          probe.black--
+        }
+        return copy(...args)
+      }
       leave()
       test.late()
       test.main.style.transform='scale(0)'
@@ -70,6 +88,14 @@ async function check(){
       test.main.style.transform=''
     })
     await page.waitForFunction(()=>q('#lyric').textContent==='late line'&&archive().width>0)
+    await page.waitForFunction(()=>probe.results.length)
+    assert.deepEqual(await page.evaluate(()=>probe),{black:0,results:[true],reads:0})
+    assert.equal(await page.evaluate(()=>['::before','::after'].every(p=>
+      getComputedStyle(q('.pv-file-prefix'),p).content==='none' &&
+      getComputedStyle(q('.pv-file-row'),p).content==='""')),true)
+    await page.evaluate(()=>{leave();probe.black=1;test.mount()})
+    await page.waitForFunction(()=>probe.results.length>=3)
+    assert.deepEqual(await page.evaluate(()=>probe),{black:0,results:[true,false,true],reads:0})
     assert.equal(await page.evaluate(()=>archive()===before),true)
     await page.evaluate(()=>q('#lyric').click())
     assert.equal(await page.evaluate(()=>q('#results .active')?.textContent),'late line')
@@ -87,6 +113,13 @@ async function check(){
     assert.equal(await page.evaluate(()=>viewer().getContext('webgl2').isContextLost()),false)
     await page.evaluate(()=>q('[data-viewer="close"]').click())
     await page.waitForFunction(()=>q('.model-viewer').hidden)
+    await page.evaluate(()=>{leave();probe.black=2;test.mount()})
+    await page.waitForFunction(()=>archive()&&archive()!==before&&archive().width>1)
+    assert.deepEqual(await page.evaluate(()=>probe),{black:0,results:[true,false,true,false,false],reads:0})
+    await page.evaluate(()=>{window.before=archive()})
+    await page.waitForFunction(()=>!q('.rhine-scene').inert)
+    await page.evaluate(()=>q('#pv-access').click())
+    await page.waitForFunction(()=>!q('.dossier').inert&&!q('.dossier').hidden)
     await page.evaluate(()=>q('#pv-study').click())
     await loaded()
     await page.evaluate(async()=>{
@@ -107,7 +140,7 @@ async function check(){
     assert.equal(await page.evaluate(()=>archive().getContext('webgl2').getError()),0)
     assert.equal(await page.evaluate(()=>{test.stop();return test.listeners.size}),0)
     assert.deepEqual(errors,[])
-    console.log('PASS',version,'lyrics, remount, both WebGL contexts, teardown')
+    console.log('PASS',version,'lyrics, remount, markers, single/double black frame, both WebGL contexts, teardown')
   }finally{await browser.close()}
 }
 check().catch(e=>{console.error(e);process.exitCode=1})

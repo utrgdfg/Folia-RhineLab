@@ -24,7 +24,8 @@ export function waveProgress(seconds){
   if(seconds<=0)return 0
   if(seconds>=waveDuration)return 1
   const s=smoother(seconds/waveDuration)
-  return 1-Math.pow(1-s,1.45)
+  // One rounding step above 1 at the end of the wave would poison the camera with NaN.
+  return 1-Math.pow(Math.max(0,1-s),1.45)
 }
 
 // Normalized wave clock retained for compatibility: maps [0, waveDuration] -> [0, 1.66].

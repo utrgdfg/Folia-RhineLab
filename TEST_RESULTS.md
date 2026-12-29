@@ -1,3 +1,20 @@
+# Folia-RhineLab 0.5.22 本地回归
+
+基线为 Folia-RhineLab 0.5.21（`08c3b6a`），整合此前未提交的滚轮/歌词返回本地修复与本轮快速滑动流畅度及 GPU 陡降优化。
+
+- **主要改动**：
+  - 交互音效（`src/terminal-sound.mjs`、`src/terminal.mjs`）：切页与热休眠改为 `suspend()` 保留上下文，首次 `tick` 推迟至停滑 420 ms 后空闲异步预热，消除此前约 45~48 ms 的同步 `AudioContext` 初始化冻结。
+  - 滑行态与 DOM/动画减负（`src/scene/scene.ts`、`src/terminal.mjs`）：新增 `noteStep()` 将长按/连按方向键统一纳入 `isGliding` 与 `glidingSelect`，修复 `select()` 误清连发状态；同帧多步拖拽/滚轮合并单次选曲，缓存高频 Shadow DOM 节点，仅对当前可见界面布局创建 `RollingText` 滚动动画。
+  - 图集与阴影平滑（`src/scene/spines.ts`、`src/scene/scene.ts`）：滑行期间卡片顶边图集改为可见优先、每批最多 10 格分批上传（间隔缩至 150 ms，未完保持 `textureDirty=true`）；高分辨率阴影（≥2048）滑行期间隔帧更新，停滑或抽卡立即补算，静止画质不降。
+  - 歌词返回与边界修复：`ReturnSampler` 纯 GPU 1×1 黑帧查询替代阻塞缓冲读回，`prepareArrival()` 返回前放平旧卡并清理多余归位副本；修复海浪入场末帧幂运算舍入与 `.pv-file-prefix` 左侧多余偏移标记。
+- **自动与浏览器验证**：
+  - 110 / 110 Node 单元测试全部通过（含新增的音频挂起/异步预热、方向键滑行态、图集分批上传 3 项回归）。
+  - 本机 AMD Radeon RX 7700 XT、无窗口 Chrome WebGL2、用户实际配置 `ultra + soft + sound: true`（`1920×1000 @ dpr=1.5`，渲染目标 `3456×1800`）前后实测：长按方向键 30 ms+ 尖峰 18 → 0、最长帧间隔 `38.3 ms → 27.6 ms`、滚字动画 `864 → 0`、大标签上传 `93.4 ms → 6.2 ms`、平均 Draw Calls `67.4 → 33.2`；快速滚轮首帧 `audioInit` `45.1 ms → 0.0 ms`、最长帧间隔 `71.9 ms → 37.8 ms`。
+  - 正式 ZIP 执行 `tests/visual-port.cjs --wheel`（`labels: 2, covers: 1, frameP95: 9.8 ms`）与 `tests/return-browser.cjs`（`PASS 0.5.22 lyrics, remount, markers, single/double black frame, both WebGL contexts, teardown`）均通过，0 控制台错误。
+- **打包与部署**：
+  - `dist/folia-rhinelab-0.5.22.zip` 共 10 个文件，解压 10,663,906 字节，压缩 3,511,846 字节，SHA-256 为 `A036EC63951659BE47CE9DF86C5E82D699C235382DE86EAD1605731D7E686117`。
+  - 项目 `mod/` 与日常安装目录已同步至 `0.5.22`，全部 10 个文件逐项 SHA-256 一致。未替用户启动或重启桌面版 Folia，真实宿主长期观感待重启确认。
+
 # Folia-RhineLab 0.5.21 本地回归
 
 基线为 Folia-RhineLab 0.5.20，参考 RhineLab-Wallpaper 0.1.23（d4968c5）。本次复用双环结构、透明连带、无限环飞入与抽卡、明暗扫光和暗色玻璃。保留 Folia 的封面、2∶1 反向传动和分频响应。未接入外部查图、定时换肤或壁纸宿主接口。

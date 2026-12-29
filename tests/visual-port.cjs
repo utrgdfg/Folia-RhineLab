@@ -6,7 +6,7 @@ const fs = require('node:fs')
 const assert = require('node:assert/strict')
 const {id,version} = require('../mod.json')
 for(const arg of process.argv.slice(2)){
-  assert.ok(['--baseline','--night','--motion','--details','--quick','--late','--release'].includes(arg),
+  assert.ok(['--baseline','--night','--motion','--details','--quick','--late','--release','--wheel'].includes(arg),
     'Unknown visual test argument: '+arg)
 }
 const baseline=process.argv.includes('--baseline')
@@ -189,6 +189,60 @@ async function check(){
     }
     await click('#skip')
     await wait(1350)
+    if(process.argv.includes('--wheel')){
+      await page.setViewportSize({width:1640,height:950})
+      await pref('quality','original')
+      await wait(1500)
+      await page.mouse.move(620,320)
+      await page.mouse.wheel(0,100)
+      await page.waitForFunction(()=>q('#pv-title').textContent==='Daybreak 36')
+      await wait(650)
+      const report=await page.evaluate(async()=>{
+        const canvas=archive(),gl=canvas.getContext('webgl2'),upload=gl.texSubImage2D
+        let labels=0,covers=0
+        const gaps=[]
+        gl.texSubImage2D=function(...args){
+          const src=args.at(-1)
+          if(src instanceof HTMLCanvasElement && src.width===1024){
+            if(src.height===440)labels++
+            if(src.height===1024)covers++
+          }
+          return upload.apply(this,args)
+        }
+        try{
+          let last=performance.now(),next=last,steps=0
+          while(steps<24){
+            await new Promise(requestAnimationFrame)
+            const now=performance.now()
+            gaps.push(now-last)
+            last=now
+            if(now<next)continue
+            canvas.dispatchEvent(new WheelEvent('wheel',{deltaY:steps<16?100:-100,bubbles:true,cancelable:true}))
+            steps++
+            next=now+90
+          }
+          await new Promise(resolve=>setTimeout(resolve,850))
+          gaps.sort((a,b)=>a-b)
+          return {labels,covers,frameP95:gaps[Math.ceil(gaps.length*.95)-1],title:q('#pv-title').textContent,
+            index:q('#pv-idx').textContent,sheet:q('#name').textContent}
+        }finally{gl.texSubImage2D=upload}
+      })
+      console.log('wheel',report)
+      assert.deepEqual([report.index,report.title,report.sheet],['25','Daybreak 24','Daybreak 24'])
+      assert.ok(report.labels>=1 && report.labels<=2 && report.covers===1)
+      await shot('wheel-settled')
+      await page.mouse.move(470,390)
+      await page.mouse.down()
+      await page.mouse.move(1120,650,{steps:48})
+      await page.mouse.up()
+      await wait(1900)
+      await page.waitForFunction(()=>q('#pv-title').textContent===q('#name').textContent)
+      await shot('drag-settled')
+      await page.evaluate(()=>test.stop())
+      assert.deepEqual(errors,[])
+      console.log('PASS wheel, reversal, final artwork and drag')
+      return
+    }
     if(process.argv.includes('--release')){
       const press=async selector=>{
         await page.mouse.move(570,160)

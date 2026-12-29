@@ -88,6 +88,13 @@ test('海浪期间全阵列舒缓滑行并单调回到真实轨道',()=>{
   assert.equal(last,0)
 })
 
+test('海浪末帧浮点舍入不会将无效坐标传给镜头和卡片',()=>{
+  for(const seconds of [waveDuration-2*Number.EPSILON,waveDuration-1e-9,waveDuration-1e-6]){
+    assert.ok(waveTravel(seconds)>=0 && waveTravel(seconds)<1e-10)
+    assert.ok(Number.isFinite(arrivalWave(seconds,-10,0)))
+  }
+})
+
 test('卡片进场起步柔和、中段从容、后半段持续绵长减速至零无刹停或反弹',()=>{
   const startSpeed=(waveTravel(0)-waveTravel(.05))/.05
   const midSpeed=(waveTravel(1.3)-waveTravel(1.35))/.05
@@ -589,6 +596,16 @@ test('滑动按槽位更新标题与封面，每批只重建一次 mipmap，换�
   assert.equal(atlas.flushTexture(renderer),false)
   assert.deepEqual(calls,[cover,'mip'])
   assert.equal(tile.coverUploaded,true)
+  calls.length=0
+  atlas.clear()
+  atlas.preload({records},0,1)
+  assert.equal(atlas.flushTexture(renderer,true),true)
+  assert.deepEqual(calls,[[0,2016,416,32],[3328,2000,48,48],'mip'])
+  assert.equal(atlas.texture.version,props.__version)
+  atlas.setDark(true)
+  assert.equal(atlas.flushTexture(renderer,true),true)
+  assert.equal(atlas.texture.version,props.__version+1)
+  props.__version=atlas.texture.version
   props.__webglTexture=undefined
   atlas.ensureTile('523','Next','',new Set())
   assert.equal(atlas.flushTexture(renderer),true)

@@ -31,7 +31,8 @@ const BACKGROUND_GRACE_MS = 1200
 const RETRY_DELAYS_MS = [650, 2000]
 const UPLOAD_INTERVAL_MS = 320
 const BG_UPLOAD_INTERVAL_MS = 2400
-const GLIDE_VISIBLE_UPLOAD_MS = 220
+const GLIDE_VISIBLE_UPLOAD_MS = 150
+const GLIDE_MAX_TILES_PER_BATCH = 10
 
 // Module-level persistent square artwork cache survives Folia unmounting/remounting the home tab
 // (e.g. returning from fullscreen lyrics), so covers appear immediately without re-downloading.
@@ -365,6 +366,7 @@ export class SpineAtlas {
   private lastUpload = 0
   private dark = false
   private visibleIds = new Set<string>()
+  private visibleTileBatch = new Set<SpineTile>()
   private tileCapacity = 512
 
   constructor(scene: THREE.Scene, private ink: SpineInk) {
@@ -405,36 +407,66 @@ export class SpineAtlas {
     return `${this.revision}:${this.tiles.version}:${this.mesh.count}`
   }
 
-  private uploadChanges(renderer: THREE.WebGLRenderer) {
+  private uploadChanges(renderer: THREE.WebGLRenderer, maxTiles = Infinity, priorityTiles?: Set<SpineTile>): { ok: boolean; remaining: boolean } {
     // Three r183's copyTextureToTexture queries GL unpack state per patch.
     // Batch once between renders, using the renderer's binding cache. Fall
     // back to the normal Three upload for new, resized or restored textures.
     const props = renderer.properties.get(this.texture)
     if (renderer.capabilities.isWebGL2 === false || !props.__webglTexture || props.__version !== this.texture.version ||
-        renderer.capabilities.maxTextureSize < ATLAS_W) return false
+        renderer.capabilities.maxTextureSize < ATLAS_W) return { ok: false, remaining: false }
     const gl = renderer.getContext()
     const copy = (x: number, y: number, w: number, h: number) => {
       const pixels = this.ctx.getImageData(x, y, w, h).data
       gl.texSubImage2D(gl.TEXTURE_2D, 0, x, ATLAS_H-y-h, w, h, gl.RGBA, gl.UNSIGNED_BYTE,
         new Uint8Array(pixels.buffer, pixels.byteOffset, pixels.byteLength))
     }
+    const uploadTile = (tile: SpineTile) => {
+      const i = tile.slot
+      if (!tile.uploaded) copy(i % COLS * TILE_W, Math.floor(i / COLS) * TILE_H, TILE_W, TILE_H)
+      // Clear stale art when a recycled slot has no cover yet.
+      if (!tile.uploaded || (tile.coverDrawn && !tile.coverUploaded))
+        copy(ART_X + i % ART_COLS * ART_SIZE, Math.floor(i / ART_COLS) * ART_SIZE, ART_SIZE, ART_SIZE)
+      if (tile.textDrawn) tile.uploaded = true
+      if (tile.coverDrawn) tile.coverUploaded = true
+    }
     renderer.state.activeTexture(gl.TEXTURE0)
     renderer.state.bindTexture(gl.TEXTURE_2D, props.__webglTexture)
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 1)
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, 0)
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4)
+    let copied = 0
+    let remaining = false
     try {
-      for (const tile of this.cache.values()) {
-        const i = tile.slot
-        if (!tile.uploaded) copy(i % COLS * TILE_W, Math.floor(i / COLS) * TILE_H, TILE_W, TILE_H)
-        // Clear stale art when a recycled slot has no cover yet.
-        if (!tile.uploaded || (tile.coverDrawn && !tile.coverUploaded))
-          copy(ART_X + i % ART_COLS * ART_SIZE, Math.floor(i / ART_COLS) * ART_SIZE, ART_SIZE, ART_SIZE)
+      if (priorityTiles && priorityTiles.size > 0) {
+        for (const tile of priorityTiles) {
+          const needText = tile.textDrawn && !tile.uploaded
+          const needCover = tile.coverDrawn && !tile.coverUploaded
+          if (!needText && !needCover) continue
+          if (copied >= maxTiles) {
+            remaining = true
+            break
+          }
+          uploadTile(tile)
+          copied++
+        }
       }
-      gl.generateMipmap(gl.TEXTURE_2D)
-      return true
+      if (!remaining) {
+        for (const tile of this.cache.values()) {
+          const needText = tile.textDrawn && !tile.uploaded
+          const needCover = tile.coverDrawn && !tile.coverUploaded
+          if (!needText && !needCover) continue
+          if (copied >= maxTiles) {
+            remaining = true
+            break
+          }
+          uploadTile(tile)
+          copied++
+        }
+      }
+      if (copied > 0) gl.generateMipmap(gl.TEXTURE_2D)
+      return { ok: true, remaining }
     } catch {
-      return false
+      return { ok: false, remaining: false }
     } finally {
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0)
       renderer.state.unbindTexture()
@@ -671,6 +703,7 @@ export class SpineAtlas {
     deferUpload = false,
     hasUnuploadedVisible = false,
     strictDefer = false,
+    priorityTiles?: Set<SpineTile>,
   ) {
     if (force) this.stepWork(48)
     if (!this.textureDirty) return false
@@ -688,15 +721,27 @@ export class SpineAtlas {
     ) {
       return false
     }
-    if (!renderer || immediate || !this.uploadChanges(renderer)) this.texture.needsUpdate = true
+    const maxTiles = deferUpload && !immediate ? GLIDE_MAX_TILES_PER_BATCH : Infinity
+    // Returning from lyrics forces timing, not a full 3952x2048 upload.
+    // Theme changes repaint existing slots and still need the whole canvas.
+    let usedPartial = false
+    let remaining = false
+    if (renderer && !this.urgentUpload) {
+      const result = this.uploadChanges(renderer, maxTiles, priorityTiles)
+      usedPartial = result.ok
+      remaining = result.remaining
+    }
+    if (!usedPartial) {
+      this.texture.needsUpdate = true
+      for (const tile of this.cache.values()) {
+        if (tile.textDrawn) tile.uploaded = true
+        if (tile.coverDrawn) tile.coverUploaded = true
+      }
+    }
     this.revision++
-    this.textureDirty = false
+    this.textureDirty = remaining
     this.urgentUpload = false
     this.lastUpload = now
-    for (const tile of this.cache.values()) {
-      if (tile.textDrawn) tile.uploaded = true
-      if (tile.coverDrawn) tile.coverUploaded = true
-    }
     return true
   }
 
@@ -742,6 +787,8 @@ export class SpineAtlas {
     const resolved = this.resolvedTiles
     let needEvictSet = false
     let hasUnuploadedVisible = false
+    const batchTiles = this.visibleTileBatch
+    batchTiles.clear()
     // Re-rank from this frame's cells. Previous columns stay in the
     // background queue and repeated copies of a song share one request.
     for (const tile of this.priorityQueue) tile.priority = Infinity
@@ -788,6 +835,7 @@ export class SpineAtlas {
         }
         if (tile && (!tile.uploaded || (tile.coverDrawn && !tile.coverUploaded))) {
           hasUnuploadedVisible = true
+          batchTiles.add(tile)
         }
       }
       resolved[i] = tile
@@ -796,7 +844,7 @@ export class SpineAtlas {
 
     // Flush texture AFTER all tile allocations/repaints for this frame so GPU pixels and
     // tile.uploaded flags match 100% atomically when the renderer executes texImage2D.
-    this.flushTexture(renderer, false, deferUpload, hasUnuploadedVisible, strictDefer)
+    this.flushTexture(renderer, false, deferUpload, hasUnuploadedVisible, strictDefer, batchTiles)
 
     const tileArr = this.tiles.array as Float32Array
     let tilesChanged = resized || this.mesh.count !== count

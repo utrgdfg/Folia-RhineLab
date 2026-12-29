@@ -8,6 +8,7 @@ import {
 } from './spines'
 import { CassetteMechanism } from './cassette-mechanism'
 import * as THREE from "three";
+import { FullScreenQuad } from "three/examples/jsm/postprocessing/Pass.js";
 import { ArchiveVisibility } from "./archive-visibility";
 import {
   ArchiveDrawCoverage,
@@ -124,6 +125,52 @@ const EXPLODE_DEPTH: Record<string, number> = {
   Ivory_Edges: -1.68,
 };
 
+const WHEEL_QUIET_MS = 180;
+
+// Keep the three black-frame samples on the GPU. Even after a fence signals,
+// getBufferSubData can block Chromium behind several newer archive frames.
+class ReturnSampler {
+  private row: THREE.FramebufferTexture;
+  private readonly target = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false });
+  private readonly quad: FullScreenQuad;
+  constructor(width: number) {
+    this.row = new THREE.FramebufferTexture(width, 1);
+    this.quad = new FullScreenQuad(new THREE.ShaderMaterial({
+      uniforms: { scanline: { value: this.row } },
+      depthWrite: false, depthTest: false,
+      vertexShader: 'void main(){ gl_Position = vec4(position.xy, 0., 1.); }',
+      fragmentShader: `
+        uniform sampler2D scanline;
+        void main(){
+          vec3 rgb = texture2D(scanline, vec2(.25,.5)).rgb
+                   + texture2D(scanline, vec2(.50,.5)).rgb
+                   + texture2D(scanline, vec2(.75,.5)).rgb;
+          if (all(equal(rgb, vec3(0.)))) discard;
+          gl_FragColor = vec4(1.);
+        }`,
+    }));
+  }
+  draw(renderer: THREE.WebGLRenderer, query?: WebGLQuery) {
+    const gl = renderer.getContext() as WebGL2RenderingContext;
+    const previous = renderer.getRenderTarget();
+    if (query) renderer.copyFramebufferToTexture(this.row, new THREE.Vector2(0, gl.drawingBufferHeight >> 1));
+    renderer.setRenderTarget(this.target);
+    if (query) gl.beginQuery(gl.ANY_SAMPLES_PASSED, query);
+    try { this.quad.render(renderer); }
+    finally {
+      if (query) gl.endQuery(gl.ANY_SAMPLES_PASSED);
+      renderer.setRenderTarget(previous);
+    }
+  }
+  get width() { return this.row.image.width; }
+  dispose() {
+    this.row.dispose();
+    this.target.dispose();
+    this.quad.material.dispose();
+    this.quad.dispose();
+  }
+}
+
 const ease = (t: number) => {
   t = THREE.MathUtils.clamp(t, 0, 1);
   return t * t * t * (t * (t * 6 - 15) + 10);
@@ -234,6 +281,19 @@ export class ArchiveScene {
   startArrivalWave() {
     if (!this.reduced) this.entranceWave = { ...this.selectedCell, seconds: 0 };
   }
+  // No previous card is on screen during a remount. Seat it before sync
+  // selects the current song, so select() won't clone its glass and artwork.
+  prepareArrival() {
+    this.lift.value = this.lift.velocity = 0;
+    this.clearOutgoing();
+  }
+  private clearOutgoing() {
+    for (const old of this.outgoing) {
+      this.scene.remove(old.group);
+      this.appearance.dispose(old.group);
+    }
+    this.outgoing.length = 0;
+  }
   // Folia mounts directly on the selected song, even hundreds of rows into a queue.
   snapToArchive() {
     this.setMode("archive");
@@ -284,6 +344,7 @@ export class ArchiveScene {
   dispose() {
     if (this.disposed) return;
     this.clearReturnCheck();
+    this.returnSampler?.dispose();
     this.disposed = true;
     this.spines?.dispose();
     this.spines = undefined;
@@ -595,6 +656,12 @@ export class ArchiveScene {
   private archiveDrag = new ArchiveDrag();
   private dragTrack: DragPosition | null = null;
   private navigatingDrag = false;
+  private wheelUntil = 0;
+  private wheelBurst = false;
+  private keyUntil = 0;
+  private keyBurst = false;
+  private glideShadowTick = false;
+  private shadowSkippedDuringGlide = false;
   private glideVelocity = { lane: 0, row: 0 };
   private glideMix = 0;
   private launch: {
@@ -613,7 +680,7 @@ export class ArchiveScene {
     time: number;
   } | null = null;
   private holdingArchive = false;
-  private cancelPointer = () => {};
+  private cancelPointer: (keepBurst?: boolean) => void = () => {};
   private rotation = 0;
   private targetRotation = 0;
   private light: THREE.DirectionalLight;
@@ -723,20 +790,20 @@ export class ArchiveScene {
   private layoutKind = "";
   onSelect?: (index: number, cell?: ArchiveCell) => void;
   onHover?: (index: number | null) => void;
-  onNavigate?: (axis: "row" | "lane", direction: number) => void;
+  onNavigate?: (axis: "row" | "lane", direction: number, steps?: number) => void;
   onPlay?: (index: number, cell: ArchiveCell) => void;
   onContextLost?: () => void;
   onBlankReturn?: () => void;
   private returnChecks = 0;
-  private returnProbe?: { buffer: WebGLBuffer; fence: WebGLSync; polls: number };
+  private returnSampler?: ReturnSampler;
+  private returnProbe?: { query: WebGLQuery; polls: number };
   private clearReturnCheck() {
     const probe = this.returnProbe;
     this.returnProbe = undefined;
     this.returnChecks = 0;
     if (probe && !this.isContextLost) {
       const gl = this.renderer.getContext() as WebGL2RenderingContext;
-      gl.deleteSync(probe.fence);
-      gl.deleteBuffer(probe.buffer);
+      gl.deleteQuery(probe.query);
     }
   }
   checkAfterReturn() {
@@ -744,9 +811,8 @@ export class ArchiveScene {
     this.returnChecks = 2;
     this.invalidate();
   }
-  // A valid context can still present black after reattachment. Sample only
-  // on return, before the browser discards the default framebuffer. Poll the
-  // fence on later frames rather than synchronously stalling the renderer.
+  // Sample the presented canvas before it is discarded. Never request a
+  // query result until the GPU has explicitly marked it available.
   private checkReturnFrame() {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     if (this.isContextLost) return;
@@ -759,34 +825,25 @@ export class ArchiveScene {
         else this.onBlankReturn?.();
         return;
       }
-      const buffer = gl.createBuffer();
-      if (!buffer) { this.returnChecks = 0; return; }
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, buffer);
-      gl.bufferData(gl.PIXEL_PACK_BUFFER, 12, gl.STREAM_READ);
-      for (let i = 0; i < 3; i++) {
-        gl.readPixels(Math.floor(w * (i + 1) / 4), Math.floor(h / 2),
-          1, 1, gl.RGBA, gl.UNSIGNED_BYTE, i * 4);
+      if (this.returnSampler?.width !== w) {
+        this.returnSampler?.dispose();
+        this.returnSampler = new ReturnSampler(w);
       }
-      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
-      const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      if (fence) this.returnProbe = { buffer, fence, polls: 0 };
-      else { gl.deleteBuffer(buffer); this.returnChecks = 0; }
+      const query = gl.createQuery();
+      if (!query) { this.returnChecks = 0; return; }
+      this.returnProbe = { query, polls: 0 };
+      this.returnSampler.draw(this.renderer, query);
       return;
     }
-    const status = gl.clientWaitSync(probe.fence, 0, 0);
-    if (status === gl.TIMEOUT_EXPIRED) {
-      // A stalled readback must not keep an otherwise idle scene rendering.
+    if (!gl.getQueryParameter(probe.query, gl.QUERY_RESULT_AVAILABLE)) {
       if (++probe.polls >= 30) this.clearReturnCheck();
       return;
     }
-    if (status === gl.WAIT_FAILED) { this.clearReturnCheck(); return; }
-    const pixels = new Uint8Array(12);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, probe.buffer);
-    gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, pixels);
-    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    const visible = gl.getQueryParameter(probe.query, gl.QUERY_RESULT);
     const remaining = this.returnChecks - 1;
     this.clearReturnCheck();
-    if (pixels.some((v, i) => i % 4 !== 3 && v !== 0)) return;
+    // Chromium can return numeric 0/1 for an ANY_SAMPLES_PASSED query.
+    if (visible !== false && visible !== 0) return;
     if (!remaining) { this.onBlankReturn?.(); return; }
     this.returnChecks = remaining;
     this.resize();
@@ -888,6 +945,11 @@ export class ArchiveScene {
       initH,
       true,
     );
+    // RenderPass draws geometry into readBuffer. Only that target needs
+    // MSAA and depth. AO and bokeh use their own depth, not a resolved copy.
+    this.composer.renderTarget2.resolveDepthBuffer = false;
+    this.composer.renderTarget1.samples = 0;
+    this.composer.renderTarget1.depthBuffer = false;
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.ao = new SharedDepthAO(
       this.scene,
@@ -1224,6 +1286,9 @@ export class ArchiveScene {
   /** Pre-compile shaders before opening animation starts so boot playback & first selection never stall mid-flight. */
   warmUp() {
     if (!this.loaded || this.disposed) return;
+    // Compile the one-pixel check before the first return animation.
+    this.returnSampler ??= new ReturnSampler(this.renderer.getContext().drawingBufferWidth);
+    this.returnSampler.draw(this.renderer);
     this.spines ??= new SpineAtlas(this.scene, this.spineInk);
     this.spines.setDark(this.darkMode);
     this.spines.preload(this.catalog, this.selectedRecord, 96);
@@ -1349,7 +1414,7 @@ export class ArchiveScene {
       this.abortCover();
       this.lastCoverImage = undefined;
       this.coverFailed = "";
-      this.coverAfter = performance.now() + 100;
+      this.coverAfter = Math.max(performance.now() + 220, this.wheelUntil, this.keyUntil);
     }
     // Paint top spine immediately via zero-upload SpineAtlas slot when available.
     this.paintTopSpine(this.lastCoverImage || cachedThumb);
@@ -1737,11 +1802,7 @@ export class ArchiveScene {
       const canonical = this.catalog.fileLocation(this.selectedSlot);
       this.selectedCell = { lane: canonical.lane, row: canonical.row };
       this.coordinateOrigin = { lane: 0, row: 0 };
-      for (const old of this.outgoing) {
-        this.scene.remove(old.group);
-        this.appearance.dispose(old.group);
-      }
-      this.outgoing = [];
+      this.clearOutgoing();
     }
     this.lastInteraction = this.clock;
     this.targetReveal = mode === "hidden" ? 0 : 1;
@@ -1897,7 +1958,7 @@ export class ArchiveScene {
     }
   }
   select(index: number, navigation?: ArchiveNavigation) {
-    if (!this.navigatingDrag) this.cancelPointer();
+    if (!this.navigatingDrag) this.cancelPointer(true);
     this.setHover(null);
     this.lastInteraction = this.clock;
     const next = this.catalog.fileLocation(index).slot;
@@ -1915,7 +1976,7 @@ export class ArchiveScene {
       this.shotSkipped=true;
     }
     const glidingSelect = Boolean(
-      this.navigatingDrag || this.dragTrack || this.archiveMomentum,
+      this.navigatingDrag || this.dragTrack || this.archiveMomentum || this.wheelBurst || this.keyBurst,
     );
     if (
       this.looping &&
@@ -1932,16 +1993,12 @@ export class ArchiveScene {
         this.scene.remove(oldest.group);
         this.appearance.dispose(oldest.group);
       }
-      const group = this.model.clone(true);
-      const clonedMech = group.getObjectByName("cassette-mechanism");
-      if (clonedMech) group.remove(clonedMech);
       const shellOnly = this.detail < 0.08;
-      if (shellOnly) {
-        for (let ci = group.children.length - 1; ci >= 0; ci--) {
-          if (group.children[ci].userData.detailOnly) {
-            group.remove(group.children[ci]);
-          }
-        }
+      // Do not allocate a copy of the entire drive just to discard it.
+      const group = this.model.clone(false);
+      for (const child of this.model.children) {
+        if (child === this.mechanism?.root || (shellOnly && child.userData.detailOnly)) continue;
+        group.add(child.clone(true));
       }
       this.cloneDynamicDecals(group, shellOnly);
       // Clone carries the selected label material by reference. Replace it
@@ -2273,14 +2330,28 @@ export class ArchiveScene {
 
   get isGliding() {
     return Boolean(
-      this.dragTrack || this.archiveMomentum?.motion.phase === "coasting",
+      this.wheelBurst || this.keyBurst || this.dragTrack || this.archiveMomentum?.motion.phase === "coasting",
     );
+  }
+
+  noteStep(repeat = false, now = performance.now()) {
+    this.keyBurst = repeat || now < this.keyUntil;
+    this.keyUntil = now + 220;
+  }
+
+  private noteWheel(now: number, steps: number) {
+    // Keep the first single step animated. During a burst the shared atlas
+    // remains live, but intermediate files need no HD artwork or label upload.
+    this.wheelBurst = steps > 1 || now < this.wheelUntil;
+    this.wheelUntil = now + WHEEL_QUIET_MS;
   }
 
   private updateMediaDossier() {
     const media = this.mediaArchive;
     const visible = Boolean(media?.title);
-    if (!visible || this.isGliding || this.mediaFromLibrary || !this.mediaLabel?.visible) return;
+    // The entrance flies past this print. Keep the live HUD running and
+    // repaint the progress stripe once the camera has reached the card.
+    if (!visible || this.entranceWave || this.isGliding || this.mediaFromLibrary || !this.mediaLabel?.visible) return;
     const painted = Math.round(this.mediaProgressRatio() * 100);
     if (painted !== this.mediaProgressPaint) {
       this.mediaProgressPaint = painted;
@@ -2372,23 +2443,11 @@ export class ArchiveScene {
       row: Math.round(coordinate.row),
     };
     if (sameCell(goal, this.selectedCell)) return;
-    const from = { ...this.selectedCell };
-    const steps = Math.min(
-      64,
-      Math.max(Math.abs(goal.lane - from.lane), Math.abs(goal.row - from.row)),
-    );
     this.navigatingDrag = true;
     try {
-      // Select physical cells along the travelled segment in one update per cell.
-      // Column memory is updated by onSelect, but never pulls a held plane away.
-      for (let i = 1; i <= steps; i++) {
-        const cell = {
-          lane: Math.round(from.lane + ((goal.lane - from.lane) * i) / steps),
-          row: Math.round(from.row + ((goal.row - from.row) * i) / steps),
-        };
-        if (!sameCell(cell, this.selectedCell))
-          this.onSelect?.(fileAtCell(cell, this.catalog), cell);
-      }
+      // Jump straight to the final cell for this frame so fast drags never
+      // run dozens of redundant DOM updates inside one pointer/momentum tick.
+      this.onSelect?.(fileAtCell(goal, this.catalog), goal);
     } finally {
       this.navigatingDrag = false;
     }
@@ -2456,11 +2515,17 @@ export class ArchiveScene {
       if (id !== null && canvas.hasPointerCapture(id))
         canvas.releasePointerCapture(id);
     };
-    this.cancelPointer = () => {
+    this.cancelPointer = (keepBurst = false) => {
       cancelled = true;
       this.stopMomentum();
       pointers.clear();
-      wheelTotal = 0;
+      if (!keepBurst) {
+        wheelTotal = 0;
+        this.wheelUntil = 0;
+        this.wheelBurst = false;
+        this.keyUntil = 0;
+        this.keyBurst = false;
+      }
       reset();
     };
     const moveArchive = (e: PointerEvent) => {
@@ -2668,7 +2733,7 @@ export class ArchiveScene {
           -300,
           300,
         );
-        if (now - wheelTime > 180 || Math.sign(delta) !== Math.sign(wheelTotal))
+        if (now - wheelTime > WHEEL_QUIET_MS || Math.sign(delta) !== Math.sign(wheelTotal))
           wheelTotal = 0;
         wheelTime = now;
         wheelTotal += delta;
@@ -2676,9 +2741,11 @@ export class ArchiveScene {
         if (!steps) return;
         const direction = Math.sign(wheelTotal);
         wheelTotal -= direction * steps * 100;
+        this.noteWheel(now, steps);
         this.navigatingDrag = true;
         try {
-          for (let i = 0; i < steps; i++) this.onNavigate?.("row", direction);
+          if (steps > 1) this.onNavigate?.("row", direction, steps);
+          else this.onNavigate?.("row", direction);
         } finally {
           this.navigatingDrag = false;
         }
@@ -2739,6 +2806,14 @@ export class ArchiveScene {
     this.last = time;
     this.clock = time;
     if (!this.loaded || this.contextLost) return;
+    if (this.wheelUntil && performance.now() >= this.wheelUntil) {
+      this.wheelUntil = 0;
+      this.wheelBurst = false;
+    }
+    if (this.keyUntil && performance.now() >= this.keyUntil) {
+      this.keyUntil = 0;
+      this.keyBurst = false;
+    }
     this.updateMediaDossier();
     const step = !this.motion.surfaceTransitions
       ? 1
@@ -2877,11 +2952,7 @@ export class ArchiveScene {
     const selectedLane = this.selectedCell.lane;
     const focusLane = this.trackCoordinate("lane", this.columnCamera.value);
     const focusRow = this.trackCoordinate("row", this.rail.value);
-    const activeGlide =
-      !cinematic &&
-      Boolean(
-        this.dragTrack || (momentum && momentum.motion.phase === "coasting"),
-      );
+    const activeGlide = !cinematic && this.isGliding;
     const trackMoving = Boolean(!cinematic && (this.dragTrack || momentum));
     damp(
       this.shoulder,
@@ -4028,11 +4099,38 @@ export class ArchiveScene {
       if (object instanceof THREE.InstancedMesh)
         shadow.add(object.count, object.instanceMatrix.version);
     });
-    this.renderer.shadowMap.needsUpdate =
-      shadow.end() || this.light.shadow.needsUpdate;
+    const shadowDirty = shadow.end() || this.light.shadow.needsUpdate;
+    if (
+      activeGlide &&
+      !this.targetDetail &&
+      !launchCurves &&
+      !cinematic &&
+      this.light.shadow.mapSize.x >= 2048 &&
+      !this.light.shadow.needsUpdate
+    ) {
+      this.glideShadowTick = !this.glideShadowTick;
+      if (shadowDirty && !this.glideShadowTick) {
+        this.shadowSkippedDuringGlide = true;
+        this.renderer.shadowMap.needsUpdate = false;
+      } else {
+        this.shadowSkippedDuringGlide = false;
+        this.renderer.shadowMap.needsUpdate = shadowDirty;
+      }
+    } else {
+      this.glideShadowTick = false;
+      this.renderer.shadowMap.needsUpdate =
+        shadowDirty || this.shadowSkippedDuringGlide;
+      this.shadowSkippedDuringGlide = false;
+    }
     if(!cue || cue.opacity<1 || !this.mechanism){
       if (this.superPerformance) this.renderer.render(this.scene, this.camera);
-      else this.composer.render();
+      else {
+        // Bokeh/AA toggle the parity of swaps. Always start geometry on
+        // the multisampled target, including the frame after a preset change.
+        this.composer.readBuffer = this.composer.renderTarget2;
+        this.composer.writeBuffer = this.composer.renderTarget1;
+        this.composer.render();
+      }
     }
     if(cue && cue.opacity>0 && this.mechanism){
       this.film??=new FilmShot(this.renderer);

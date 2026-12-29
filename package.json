@@ -1,5 +1,5 @@
 {
-  "name": "folia-rhinelab", "private": true, "version": "0.5.21", "license": "Apache-2.0",
+  "name": "folia-rhinelab", "private": true, "version": "0.5.22", "license": "Apache-2.0",
   "scripts":{
     "build":"node build.cjs",
     "sync:mod":"node build.cjs --sync-mod",

@@ -1340,18 +1340,12 @@ h1,h2{
   /* Keep the action row above the expanded player in shallow windows. */
   .lab[data-ui=pv] .pv-focus:not([hidden]){top:clamp(41%,100% - 240px - 4cqw,55.8%);left:49%}
   .lab[data-ui=pv] .pv-file-row{font-size:1.45cqw;padding:1.72cqw 1.57cqw;gap:.35em;letter-spacing:.054em}
-  .lab[data-ui=pv] .pv-file-prefix:after{
-    content:"";position:absolute;left:-26cqw;top:0;bottom:0;width:6px;
-    background:linear-gradient(var(--ink) 6px,transparent 6px calc(100% - 6px),var(--ink) calc(100% - 6px))
-  }
   .lab[data-ui=pv] .pv-rule{margin-top:1.15cqw}
   .lab[data-ui=pv] .pv-rule span{background:color-mix(in srgb,var(--ink) 73%,transparent)}
-  .lab[data-ui=pv] .pv-file-row:before,.lab[data-ui=pv] .pv-file-row:after,
-  .lab[data-ui=pv] .pv-file-prefix:before{
+  .lab[data-ui=pv] .pv-file-row:before,.lab[data-ui=pv] .pv-file-row:after{
     content:"";position:absolute;top:0;bottom:0;width:6px;
     background:linear-gradient(var(--ink) 6px,transparent 6px calc(100% - 6px),var(--ink) calc(100% - 6px))
   }
-  .lab[data-ui=pv] .pv-file-prefix:before{left:-45cqw}
   .lab[data-ui=pv] .dossier{top:49%}
 }
 /* Keep the frame lighting continuous when the controls wake up. */

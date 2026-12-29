@@ -476,6 +476,9 @@ export async function start(root,f,signal,prefs){
     pvArtist:new RollingText($('#pv-artist')),
     pvIdx:new RollingText($('#pv-idx')),
   }
+  const emptyEl=$('.empty'),selectedEl=$('.selected'),stepEl=$('.step')
+  const pvFocusEl=$('.pv-focus'),pvCounterEl=$('.pv-counter'),pvNavEl=$('.pv-nav'),pvDetailLeftEl=$('.pv-detail-left')
+  const pvColPrevBtn=$('#pv-col-prev'),pvColNextBtn=$('#pv-col-next'),pvTickEls=$$('#pv-ticks i')
   const clean=[]
   signal.addEventListener('abort',()=>{
     clearTimeout(timeout);clearTimeout(refreshTimer);clearTimeout(hudTimer);clearTimeout(omniTimer);clearTimeout(volTimer);clearTimeout(artTimer);clearTimeout(playerFlagTimer);clearTimeout(recoverTimer)
@@ -957,13 +960,13 @@ export async function start(root,f,signal,prefs){
     }
     const t=track(),loc=catalog.fileLocation(index)
     const empty=!t
-    $('.empty').hidden=!empty
-    $('.selected').hidden=empty||detail
-    $('.step').hidden=empty
-    $('.pv-focus').hidden=empty||detail
-    $('.pv-counter').hidden=empty||detail
-    $('.pv-nav').hidden=empty||detail
-    $('.pv-detail-left').hidden=empty||!detail
+    emptyEl.hidden=!empty
+    selectedEl.hidden=empty||detail
+    stepEl.hidden=empty
+    pvFocusEl.hidden=empty||detail
+    pvCounterEl.hidden=empty||detail
+    pvNavEl.hidden=empty||detail
+    pvDetailLeftEl.hidden=empty||!detail
     if(empty){
       viewer?.dispose();viewer=null
       expand(false);artwork();applyMoodAndVaultUI();return
@@ -976,31 +979,33 @@ export async function start(root,f,signal,prefs){
     const colName=catalog.collections[loc.lane].name
     const gliding=Boolean(scene?.isGliding)
     const animateRoll=ready&&!boot&&!reduced&&!gliding&&changed
+    const isPv=prefs.uiStyle!=='card'
+    const cardRoll=animateRoll&&!isPv
+    const pvRoll=animateRoll&&isPv
     const rollDir=nav?.direction??(index>=prevSelected?1:-1)
-    rollers.number.setText('RL / '+n,animateRoll,rollDir)
+    rollers.number.setText('RL / '+n,cardRoll,rollDir)
     text('#total','OF '+totalStr)
     text('#lane',colName)
-    rollers.counter.setText(n,animateRoll,rollDir)
-    rollers.title.setText(t.title,animateRoll,rollDir)
-    rollers.artist.setText(t.artist,animateRoll,rollDir)
+    rollers.counter.setText(n,cardRoll,rollDir)
+    rollers.title.setText(t.title,cardRoll,rollDir)
+    rollers.artist.setText(t.artist,cardRoll,rollDir)
     text('#pv-lane',colName)
-    rollers.pvNumber.setText('X-'+String(t.item.index+1).padStart(3,'0'),animateRoll,rollDir)
-    rollers.pvTitle.setText(t.title,animateRoll,rollDir)
-    rollers.pvArtist.setText(t.artist,animateRoll,rollDir)
-    rollers.pvIdx.setText(String(t.item.index+1).padStart(2,'0'),animateRoll,rollDir)
+    rollers.pvNumber.setText('X-'+String(t.item.index+1).padStart(3,'0'),pvRoll,rollDir)
+    rollers.pvTitle.setText(t.title,pvRoll,rollDir)
+    rollers.pvArtist.setText(t.artist,pvRoll,rollDir)
+    rollers.pvIdx.setText(String(t.item.index+1).padStart(2,'0'),pvRoll,rollDir)
     text('#pv-total',String(snapshot.items.length).padStart(2,'0'))
     text('#pv-col-num','COLUMN '+String(loc.lane+1).padStart(2,'0')+' / '+String(catalog.laneCount).padStart(2,'0'))
     text('#pv-col-name',colName)
-    $('#pv-col-prev').disabled=catalog.laneCount<=1
-    $('#pv-col-next').disabled=catalog.laneCount<=1
+    pvColPrevBtn.disabled=catalog.laneCount<=1
+    pvColNextBtn.disabled=catalog.laneCount<=1
     if(changed && ready && detail && !viewer?.isOpen && !reduced && !launchState &&
        scene?.profileActive && scene.profileCue.readout>.99 && (!exchange||exchange.pose.incoming)){
       const pose=exchange?.pose??{pane:0,badge:0,index:1}
       exchange={time:0,...pose,pose:{...pose,incoming:false}}
     }
-    const tickEls=$$('#pv-ticks i')
-    const activeTick=colFiles.length<=1?0:Math.round((colPos/(colFiles.length-1))*(tickEls.length-1))
-    tickEls.forEach((el,ti)=>el.classList.toggle('is-active',ti===activeTick))
+    const activeTick=colFiles.length<=1?0:Math.round((colPos/(colFiles.length-1))*(pvTickEls.length-1))
+    pvTickEls.forEach((el,ti)=>el.classList.toggle('is-active',ti===activeTick))
     if(gliding){
       glideUiDirty=true
       clearTimeout(artTimer)
@@ -1051,12 +1056,13 @@ export async function start(root,f,signal,prefs){
       if(img.id==='art'&&url&&img.getAttribute('src')!==url&&img.dataset.request===img.getAttribute('src'))img.src=url
     })
   }
-  function navigate(axis,direction){
+  function navigate(axis,direction,steps=1){
     if(!track()||boot||viewer?.isOpen)return
     if(axis==='lane'&&catalog.laneCount<=1)return
+    const stepCount=Math.max(1,Number(steps)||1)
     const {lane,row}=catalog.fileLocation(selected)
-    const files=catalog.columnFiles(axis==='row'?lane:lane+direction)
-    const i=axis==='row'?wrap(row-12+direction,files.length):0
+    const files=catalog.columnFiles(axis==='row'?lane:lane+direction*stepCount)
+    const i=axis==='row'?wrap(row-12+direction*stepCount,files.length):0
     choose(files[i],{axis,direction})
   }
   function expand(show){
@@ -1990,6 +1996,7 @@ export async function start(root,f,signal,prefs){
     setPopover('')
     if(mode) showDrawer('')
     if(detail) expand(false)
+    scene.prepareArrival()
     focusPlayingTrack()
     scene.snapToArchive()
     scene.flushSpines()
@@ -2093,7 +2100,10 @@ export async function start(root,f,signal,prefs){
       if(boot)skip(false);else if(launchState)cancelLaunch();else if(openPopover)setPopover('');else if(mode)showDrawer('');else if(detail)expand(false);else return
     } else if(boot||launchState||openPopover||mode||inField||e.target===barHit)return
     else if(e.key==='/' )showDrawer('search')
-    else if(e.key.startsWith('Arrow'))navigate(['ArrowLeft','ArrowRight'].includes(e.key)?'lane':'row',['ArrowUp','ArrowLeft'].includes(e.key)?-1:1)
+    else if(e.key.startsWith('Arrow')){
+      scene?.noteStep(Boolean(e.repeat))
+      navigate(['ArrowLeft','ArrowRight'].includes(e.key)?'lane':'row',['ArrowUp','ArrowLeft'].includes(e.key)?-1:1)
+    }
     else if(e.target.tagName==='BUTTON')return
     else if(e.key==='Enter'&&!e.repeat)launchPlay()
     else if(e.key===' '&&!e.repeat)togglePlayback()
@@ -2333,7 +2343,7 @@ export async function start(root,f,signal,prefs){
     next.setTheme(prefs.dark,true);theme()
     applyLogoUI()
     next.onSelect=(i,cell)=>choose(i,cell?{cell}:undefined)
-    next.onNavigate=navigate
+    next.onNavigate=(axis,direction,steps)=>navigate(axis,direction,steps)
     next.onPlay=(i,cell)=>{choose(i,{cell});launchPlay()}
     next.onContextLost=()=>{
       if(scene!==next||signal.aborted)return
@@ -2437,7 +2447,7 @@ export async function start(root,f,signal,prefs){
     frame=requestAnimationFrame(animate)
   }
   listen(document,'visibilitychange',()=>{
-    if(document.hidden)sound.close()
+    if(document.hidden)sound.suspend()
     scene?.setPaused(document.hidden||suspended)
     cancelAnimationFrame(frame)
     if(!document.hidden) wakeScene()
@@ -2462,7 +2472,7 @@ export async function start(root,f,signal,prefs){
     playRequest?.abort()
     cancelLibraryRead()
     sound.paused=true
-    sound.close()
+    sound.suspend()
     scene?.setPaused(true)
     cancelAnimationFrame(frame);frame=0
     cancelAnimationFrame(returnFrame);returnFrame=0
@@ -2492,6 +2502,8 @@ export async function start(root,f,signal,prefs){
         else nowIndex=head.currentIndex
       }catch{needsRefresh=true}
     }
+    // The song or queue may have changed while fullscreen lyrics covered the wall.
+    if(ready && !lostScene && scene && !scene.isContextLost) scene.prepareArrival()
     if(needsRefresh) refresh(true)
     syncVolumeUI()
     syncLoopUI()
