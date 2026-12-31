@@ -16,12 +16,19 @@ export class SharedDepthAO extends SSAOPass {
     if (object.userData.excludeFromAO) this.hidden.push(object);
   };
   private depthClear = new Float32Array([1, 1, 1, 1]);
-  constructor(scene: THREE.Scene, camera: THREE.Camera, width: number, height: number, kernel = 32) {
+  constructor(scene: THREE.Scene, camera: THREE.Camera, width: number, height: number, kernel = 32, compact = false) {
     super(scene, camera, width, height, kernel);
     // SSAO multiplies the scene after fog. Fade towards white (neutral
     // multiplier), never black, when the camera lifts above the rack.
-    this.copyMaterial.fragmentShader=this.copyMaterial.fragmentShader.replace(
-      'gl_FragColor = opacity * texel;', 'gl_FragColor = mix(vec4(1.), texel, opacity);');
+    // Only the final blur is monochrome. Keep RGBA for the normal-aware
+    // filter input and reconstruct the identical RGB multiplier on read.
+    // R16F produced different filtered pixels on ANGLE/D3D11. RG16F keeps
+    // the original interpolation while halving the render target size.
+    if (compact) this.blurRenderTarget.texture.format = THREE.RGFormat;
+    this.copyMaterial.fragmentShader = this.copyMaterial.fragmentShader.replace(
+      'gl_FragColor = opacity * texel;', compact
+        ? 'gl_FragColor = mix(vec4(1.), vec4(texel.rrr,1.), opacity);'
+        : 'gl_FragColor = mix(vec4(1.), texel, opacity);');
     // The box blur used to pull unoccluded end faces into the neighbouring
     // shadow, leaving a bright vertical seam. Carry the existing view normal
     // in spare channels so the 5x5 filter needs no second normal lookup per tap.

@@ -1,3 +1,22 @@
+# Folia-RhineLab 0.5.23 本地回归
+
+基线为 Folia-RhineLab 0.5.22（`73b4615`），移植 `RhineLab-Wallpaper v0.1.24`（`b8c9da1`）的 WebGL2 抗锯齿格式安全协商与中间 RenderTarget 显存优化。保留 `Folia-RhineLab` 独有 `aaStyle: "soft"` / FXAA 逻辑；未引入定时自动日夜切换。
+
+- **主要改动**：
+  - `src/scene/quality-renderer.ts`：新增 `ArchiveComposer`（仅 `renderTarget2` 保留 MSAA + depth 且 `resolveDepthBuffer: false`，`renderTarget1` 与 `scratch` 改为单采样无深度缓冲，`swapBuffers` 不回切 `renderTarget2`，`render` 结束自动复位）与 `sceneTargetOptions`（查询 `DEPTH_COMPONENT24` 与 `RGBA16F`/`RGBA8` 共同支持的最高 MSAA 倍数，兼容 WebGL1 与乱序驱动）；`createSmaaPass(renderer)` 在支持 `EXT_color_buffer_float` 时将 `_edgesRT` 改为 `THREE.RGFormat`；`createViewerPipeline` 同步适配并完整保留 `fxaa`。
+  - `src/scene/shared-depth.ts`：`SharedDepthAO` 新增可选 `compact` 参数，仅将单色 `blurRenderTarget` 改为 `THREE.RGFormat` 并在 `copyMaterial` 使用 `vec4(texel.rrr, 1.)`，保留 `ssaoRenderTarget` 为 `RGBAFormat`。
+  - `src/scene/film-shot.ts`：`FilmShot` 改为接收主场景 `beauty: THREE.WebGLRenderTarget`，复用协商后的 `type` / `samples` 并关闭 `resolveDepthBuffer`。
+  - `src/scene/loop-glass.ts`：`LoopGlass.nearest` 改为单通道 `THREE.RedFormat`。
+  - `src/scene/scene.ts`：接入 `sceneTargetOptions` / `ArchiveComposer`、`createSmaaPass(this.renderer)`、`SharedDepthAO(..., compact)` 与 `FilmShot(this.composer.renderTarget2)`；`applyAntialiasStyle()` 改读 `this.composer.renderTarget2.samples`。
+  - 测试：新增 `tests/gpu-targets.test.mjs`（5 项回归），并将 `tests/terminal.test.mjs`、`tests/upgrade.test.mjs` 既有 3 处断言对齐新签名与 `ArchiveComposer`。
+- **自动与浏览器验证**：
+  - 115 / 115 Node 单元测试全部通过。
+  - 无头 Chrome WebGL2（`1920×1000 @ dpr=1.5`，渲染缓冲 `3456×1800`，`EXT_color_buffer_float = true`）补测 `ultra + soft/crisp × light/dark` 全部 4 组组合（档案墙、方向键切卡、详情页、双环特写、无限环与关闭返回），0 控制台/WebGL 报错，画面非空。
+  - `tests/visual-port.cjs --motion`（覆盖主场景、明暗扫光、双环特写、无限环及快速返回）与正式 `0.5.23` ZIP 的 `tests/return-browser.cjs` 均通过，0 报错。
+- **打包与部署**：
+  - `dist/folia-rhinelab-0.5.23.zip` 共 10 个文件，解压 10,664,485 字节，压缩 3,512,023 字节，SHA-256 为 `C044386DC4115045E2D6CEBBC1D2FE939E1F883B2F040D283847DD899C66911B`。
+  - 项目 `mod/` 与日常安装目录（`AppData/Roaming/Folia/mods/folia-rhinelab`）已同步至 `0.5.23`，清理旧 `terminal-*.mjs`，10/10 文件逐项 SHA-256 一致。未替用户启动或重启桌面版 Folia，真实宿主长期观感与显存实降待重启确认。
+
 # Folia-RhineLab 0.5.22 本地回归
 
 基线为 Folia-RhineLab 0.5.21（`08c3b6a`），整合此前未提交的滚轮/歌词返回本地修复与本轮快速滑动流畅度及 GPU 陡降优化。

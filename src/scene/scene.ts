@@ -586,9 +586,7 @@ export class ArchiveScene {
   private applyAntialiasStyle() {
     const soft = this.aaStyle === "soft";
     const wantAA = this.quality.antialias === "smaa";
-    const hwSamples = this.renderer.capabilities.isWebGL2
-      ? this.renderer.capabilities.maxSamples || 0
-      : 0;
+    const hwSamples = this.composer.renderTarget2.samples;
     this.fxaa.enabled = wantAA && soft;
     this.smaa.enabled = wantAA && (!soft || hwSamples < 4);
     const target = this.composer.renderTarget1;
@@ -783,7 +781,7 @@ export class ArchiveScene {
   private silence = quietBands();
   private quality = normalizeQuality(undefined);
   private appliedQuality = "";
-  private smaa = createSmaaPass();
+  private smaa: ReturnType<typeof createSmaaPass>;
   private fxaa = createFxaaPass();
   private aoKernelSize = 32;
   private displayHeight = 0;
@@ -945,17 +943,15 @@ export class ArchiveScene {
       initH,
       true,
     );
-    // RenderPass draws geometry into readBuffer. Only that target needs
-    // MSAA and depth. AO and bokeh use their own depth, not a resolved copy.
-    this.composer.renderTarget2.resolveDepthBuffer = false;
-    this.composer.renderTarget1.samples = 0;
-    this.composer.renderTarget1.depthBuffer = false;
     this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.smaa = createSmaaPass(this.renderer);
     this.ao = new SharedDepthAO(
       this.scene,
       this.camera,
       initW,
       initH,
+      this.aoKernelSize,
+      this.renderer.extensions.has('EXT_color_buffer_float'),
     );
     this.ao.kernelRadius = lightingLook === "refined" ? 0.44 : 0.38;
     this.ao.minDistance = 0.001;
@@ -1885,6 +1881,7 @@ export class ArchiveScene {
         1,
         1,
         quality.aoSamples,
+        this.renderer.extensions.has('EXT_color_buffer_float'),
       );
       this.ao.kernelRadius = old.kernelRadius;
       this.ao.minDistance = old.minDistance;
@@ -4124,16 +4121,10 @@ export class ArchiveScene {
     }
     if(!cue || cue.opacity<1 || !this.mechanism){
       if (this.superPerformance) this.renderer.render(this.scene, this.camera);
-      else {
-        // Bokeh/AA toggle the parity of swaps. Always start geometry on
-        // the multisampled target, including the frame after a preset change.
-        this.composer.readBuffer = this.composer.renderTarget2;
-        this.composer.writeBuffer = this.composer.renderTarget1;
-        this.composer.render();
-      }
+      else this.composer.render();
     }
     if(cue && cue.opacity>0 && this.mechanism){
-      this.film??=new FilmShot(this.renderer);
+      this.film??=new FilmShot(this.composer.renderTarget2);
       const actualSpan=2*renderedDistance*Math.tan(THREE.MathUtils.degToRad(this.camera.fov*.5));
       this.film.draw(this.renderer,this.scene,this.mechanism,cue,actualSpan,this.themeAmount,this.camera,this.cameraAim);
     }

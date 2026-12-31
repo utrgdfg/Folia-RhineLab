@@ -217,7 +217,8 @@ export function createLoop(){
 }
 
 export class LoopGlass {
-  private nearest=new THREE.WebGLRenderTarget(1,1,{minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter})
+  // One byte stores 0 for empty space and 1..142 for the nearest sleeve.
+  private nearest=new THREE.WebGLRenderTarget(1,1,{format:THREE.RedFormat,minFilter:THREE.NearestFilter,magFilter:THREE.NearestFilter})
   private behind:THREE.WebGLRenderTarget
   private front=new THREE.ShaderMaterial({vertexShader,fragmentShader:`
     varying float index;

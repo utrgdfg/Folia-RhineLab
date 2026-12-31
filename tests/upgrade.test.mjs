@@ -507,7 +507,8 @@ test('渲染中断后机芯、光学夹层与目标缓冲区恢复',()=>{
   const {CassetteMechanism}=sceneModule('cassette-mechanism')
   const THREE=require('three'),m=new CassetteMechanism(),scene=new THREE.Scene()
   scene.add(m.root)
-  const film=new FilmShot(),camera=new THREE.PerspectiveCamera(),prior={}
+  const beauty=new THREE.WebGLRenderTarget(1,1,{type:THREE.HalfFloatType,samples:4,resolveDepthBuffer:false})
+  const film=new FilmShot(beauty),camera=new THREE.PerspectiveCamera(),prior={}
   const r={domElement:{width:640,height:360},autoClear:false,getRenderTarget:()=>prior,
     setRenderTarget(t){this.current=t},render(){throw Error('interrupted')}}
   camera.position.z=10
@@ -523,6 +524,7 @@ test('渲染中断后机芯、光学夹层与目标缓冲区恢复',()=>{
   film.release()
   assert.equal(film.target.width,1)
   film.dispose()
+  beauty.dispose()
 })
 
 test('分区镜头先抬升跟拍和扫描，再转正显影，编号先于资料板滑入',()=>{
@@ -930,17 +932,25 @@ test('树脂保持线性高光，仅在设备支持相应半浮点多重采样�
     [true,null,8,THREE.UnsignedByteType],
     [false,[4],8,THREE.UnsignedByteType]
   ]){
+    const gl={
+      RENDERBUFFER:10,SAMPLES:11,DEPTH_COMPONENT24:0,RGBA16F:1,RGBA8:2,
+      getInternalformatParameter:(_target,format)=>{
+        if(format===0||format===2)return Int32Array.from([8,4,2,1])
+        return counts?Int32Array.from(counts):null
+      }
+    }
     const renderer={
       capabilities:{isWebGL2:true,maxSamples:8},getPixelRatio:()=>1,
-      extensions:{has:()=>!!counts},getContext:()=>({
-        getInternalformatParameter:()=>new Int32Array(counts)
-      })
+      getSize:target=>target.set(128,72),
+      extensions:{has:()=>!!counts},getContext:()=>gl
     }
     const composer=createAntialiasedComposer(renderer,128,72,hdr)
-    for(const t of [composer.renderTarget1,composer.renderTarget2]){
-      assert.equal(t.samples,expected)
-      assert.equal(t.texture.type,type)
-    }
+    assert.equal(composer.renderTarget2.samples,expected)
+    assert.equal(composer.renderTarget2.texture.type,type)
+    assert.equal(composer.renderTarget2.resolveDepthBuffer,false)
+    assert.equal(composer.renderTarget1.samples,0)
+    assert.equal(composer.renderTarget1.depthBuffer,false)
+    assert.equal(composer.renderTarget1.texture.type,type)
     composer.dispose()
   }
 })

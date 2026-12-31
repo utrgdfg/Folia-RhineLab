@@ -1255,30 +1255,47 @@ test('安全与稳定性最小修复回归：SVG 驼峰保留与 ID 隔离、存
   const sound2=new TerminalSound({sound:true,soundVolume:NaN},{getVolume:()=>({volume:0.8,muted:false})},false)
   assert.equal(sound2.level(),0,'NaN 交互音量偏好应安全归零')
 
-  // 4. FilmShot: 不支持浮点 MSAA 时自动降级 UnsignedByteType
+  // 4. FilmShot: 继承协商后的 MSAA/格式，不支持浮点 MSAA 时自动降级 UnsignedByteType
   const filmOut=buildSync({
-    entryPoints:[fileURLToPath(new URL('../src/scene/film-shot.ts',import.meta.url))],
+    stdin:{
+      resolveDir:fileURLToPath(new URL('../src/scene/',import.meta.url)),
+      contents:`export {FilmShot} from './film-shot'\nexport {sceneTargetOptions} from './quality-renderer'`,
+    },
     bundle:true,write:false,format:'cjs',platform:'node',target:'es2022',external:['three'],
   })
   const filmMod={exports:{}}
   vm.runInNewContext(filmOut.outputFiles[0].text,{module:filmMod,exports:filmMod.exports,require:id=>id==='three'?THREE:require(id)})
-  const {FilmShot}=filmMod.exports
-  const noFloatShot=new FilmShot({
+  const {FilmShot,sceneTargetOptions}=filmMod.exports
+  const noFloatOpts=sceneTargetOptions({
     capabilities:{isWebGL2:true,maxSamples:4},
     extensions:{has:()=>false},
-    getContext:()=>({}),
-  })
+    getContext:()=>({
+      RENDERBUFFER:10,SAMPLES:11,DEPTH_COMPONENT24:0,RGBA16F:1,RGBA8:2,
+      getInternalformatParameter:()=>new Int32Array([4,2]),
+    }),
+  },true)
+  const noFloatBeauty=new THREE.WebGLRenderTarget(1,1,noFloatOpts)
+  const noFloatShot=new FilmShot(noFloatBeauty)
   assert.equal(noFloatShot.target.texture.type,THREE.UnsignedByteType,'无 EXT_color_buffer_float 时应回退到 UnsignedByteType')
   assert.equal(noFloatShot.target.samples,4)
+  assert.equal(noFloatShot.target.resolveDepthBuffer,false)
   noFloatShot.dispose()
-  const floatMsaaShot=new FilmShot({
+  noFloatBeauty.dispose()
+  const floatOpts=sceneTargetOptions({
     capabilities:{isWebGL2:true,maxSamples:4},
     extensions:{has:name=>name==='EXT_color_buffer_float'},
-    getContext:()=>({RENDERBUFFER:1,RGBA16F:2,SAMPLES:3,getInternalformatParameter:()=>new Int32Array([4,2])}),
-  })
+    getContext:()=>({
+      RENDERBUFFER:10,SAMPLES:11,DEPTH_COMPONENT24:0,RGBA16F:1,RGBA8:2,
+      getInternalformatParameter:()=>new Int32Array([4,2]),
+    }),
+  },true)
+  const floatBeauty=new THREE.WebGLRenderTarget(1,1,floatOpts)
+  const floatMsaaShot=new FilmShot(floatBeauty)
   assert.equal(floatMsaaShot.target.texture.type,THREE.HalfFloatType,'支持浮点 MSAA 时保持 HalfFloatType')
   assert.equal(floatMsaaShot.target.samples,4)
+  assert.equal(floatMsaaShot.target.resolveDepthBuffer,false)
   floatMsaaShot.dispose()
+  floatBeauty.dispose()
 
   // 5. SpineAtlas: 画布污染容错与 dispose 收缩尺寸
   const {SpineInk,SpineAtlas,ctx}=spineFixture()

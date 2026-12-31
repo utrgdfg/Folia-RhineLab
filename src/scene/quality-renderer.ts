@@ -35,37 +35,79 @@ export function applyTextureQuality(
   }
 }
 
+// RenderPass and the in-place AO blend share the original MSAA target.
+// After the first swap every pass shades a full-screen triangle using the
+// resolved colour. No geometry, depth tests or subpixel coverage remain.
+class ArchiveComposer extends EffectComposer {
+  private scratch: THREE.WebGLRenderTarget;
+  constructor(renderer: THREE.WebGLRenderer, target: THREE.WebGLRenderTarget) {
+    super(renderer, target);
+    // EffectComposer cloned the scene target into renderTarget2.
+    target.samples = 0;
+    target.depthBuffer = false;
+    this.scratch = target.clone();
+  }
+  override swapBuffers() {
+    super.swapBuffers();
+    if (this.writeBuffer === this.renderTarget2) this.writeBuffer = this.scratch;
+  }
+  override render(delta?: number) {
+    try { super.render(delta); }
+    finally {
+      this.readBuffer = this.renderTarget2;
+      this.writeBuffer = this.renderTarget1;
+    }
+  }
+  override setSize(width: number, height: number) {
+    super.setSize(width, height);
+    this.scratch.setSize(this.renderTarget1.width, this.renderTarget1.height);
+  }
+  override dispose() {
+    this.scratch.dispose();
+    super.dispose();
+  }
+}
+
+// ANGLE exposes per-format sample counts. MAX_SAMPLES alone doesn't guarantee
+// that colour and the depth attachment can use the same sample count.
+export function sceneTargetOptions(renderer: THREE.WebGLRenderer, preserveHighlights: boolean) {
+  const ceiling = renderer.capabilities?.isWebGL2 === false
+    ? 0
+    : Math.min(8, renderer.capabilities?.maxSamples || 0);
+  if (!ceiling) return { type: THREE.UnsignedByteType, samples: 0 };
+  const gl = renderer.getContext() as WebGL2RenderingContext;
+  const counts = (format: number): Int32Array =>
+    gl.getInternalformatParameter(gl.RENDERBUFFER, format, gl.SAMPLES) ?? new Int32Array();
+  const depth = counts(gl.DEPTH_COMPONENT24);
+  const common = (format: number, limit: number) =>
+    counts(format).reduce((best, n) =>
+      n > best && n >= 2 && n <= limit && depth.includes(n) ? n : best, 0);
+  if (preserveHighlights && renderer.extensions.has('EXT_color_buffer_float')) {
+    const samples = common(gl.RGBA16F, Math.min(4, ceiling));
+    if (samples) return { type: THREE.HalfFloatType, samples };
+  }
+  return { type: THREE.UnsignedByteType, samples: common(gl.RGBA8, ceiling) };
+}
+
 export function createAntialiasedComposer(
   renderer: THREE.WebGLRenderer,
   width = 1,
   height = 1,
   preserveHighlights = false,
 ) {
-  const maxSamples = renderer.capabilities.isWebGL2
-    ? renderer.capabilities.maxSamples || 0
-    : 0;
-  // A normalized target clips the red and green channels of transmitted
-  // light before ACES can roll them off. Query the actual MSAA support for
-  // RGBA16F; keep the standard target on devices without that combination.
-  let samples=Math.min(8,maxSamples);
-  let type:THREE.TextureDataType=THREE.UnsignedByteType;
-  if(preserveHighlights && renderer.extensions.has('EXT_color_buffer_float')){
-    const gl=renderer.getContext() as WebGL2RenderingContext;
-    const counts=gl.getInternalformatParameter(gl.RENDERBUFFER,gl.RGBA16F,gl.SAMPLES) as Int32Array;
-    const supported=counts?.find(n=>n<=Math.min(4,samples) && n>=2);
-    if(supported){
-      type=THREE.HalfFloatType;
-      samples=supported;
-    }
-  }
+  const { samples, type } = sceneTargetOptions(renderer, preserveHighlights);
   const target = new THREE.WebGLRenderTarget(
     Math.max(1, width),
     Math.max(1, height),
     {
-      samples, type,
+      samples,
+      type,
+      // Geometry still depth-tests against the multisampled attachment.
+      // The composer reads only colour. AO and bokeh own their depth maps.
+      resolveDepthBuffer: false,
     },
   );
-  return new EffectComposer(renderer, target);
+  return new ArchiveComposer(renderer, target);
 }
 
 const DITHER_GLSL = `
@@ -75,13 +117,19 @@ const DITHER_GLSL = `
   gl_FragColor.rgb = clamp(gl_FragColor.rgb + rlTri * (0.75 / 255.0), 0.0, 1.0);
 `;
 
-export function createSmaaPass() {
+export function createSmaaPass(renderer: THREE.WebGLRenderer) {
   const smaa = new SMAAPass();
   const internal = smaa as unknown as {
+    _edgesRT?: THREE.WebGLRenderTarget;
     _materialEdges?: THREE.ShaderMaterial;
     _materialWeights?: THREE.ShaderMaterial;
     _materialBlend?: THREE.ShaderMaterial;
   };
+  // Three r183's SMAA searches use only .rg. Keep the same half-float
+  // interpolation and leave the four independent blend weights untouched.
+  if (internal._edgesRT && renderer.extensions.has('EXT_color_buffer_float')) {
+    internal._edgesRT.texture.format = THREE.RGFormat;
+  }
   // Operate in sRGB space after OutputPass with ultra-sensitive edge detection
   // so dark-theme bevels, fasteners and rings are detected instead of skipped.
   if (internal._materialEdges) {
@@ -179,7 +227,7 @@ export function createViewerPipeline(
   camera: THREE.Camera,
 ) {
   const composer = createAntialiasedComposer(renderer, 1, 1, true);
-  const smaa = createSmaaPass();
+  const smaa = createSmaaPass(renderer);
   const fxaa = createFxaaPass();
   fxaa.enabled = false;
   // Diffuse the light crossing multiple translucent edges in the loop.
